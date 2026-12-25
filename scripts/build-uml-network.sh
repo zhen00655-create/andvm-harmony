@@ -7,8 +7,20 @@ src=$work/libslirp
 mkdir -p "$src" "$sdk/net"
 revision=ce12dcddf710a71dc0de6450ec95edbadf8e9f66
 url=https://gitlab.freedesktop.org/slirp/libslirp/-/archive/$revision/libslirp-$revision.tar.gz
-curl -fsSL --retry 3 "$url" -o "$work/libslirp.tar.gz"
-echo "8980b037e16d9964b87945298568d4266bf6b8b7ea5a6eb28ce1b09112a38056  $work/libslirp.tar.gz" | sha256sum -c -
+verified=0
+for attempt in 1 2 3 4 5; do
+    if curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 "$url" -o "$work/libslirp.tar.gz" && \
+       echo "8980b037e16d9964b87945298568d4266bf6b8b7ea5a6eb28ce1b09112a38056  $work/libslirp.tar.gz" | sha256sum -c -; then
+        verified=1
+        break
+    fi
+    echo "libslirp download attempt $attempt failed checksum, retrying" >&2
+    sleep $((attempt * 3))
+done
+if [[ $verified != 1 ]]; then
+    echo "Unable to download a verified libslirp tarball" >&2
+    exit 1
+fi
 tar -xzf "$work/libslirp.tar.gz" --strip-components=1 -C "$src"
 while IFS=$'\t' read -r kind patch; do
     if [[ $kind == patch ]]; then
