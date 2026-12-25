@@ -11,6 +11,13 @@ import sys
 import tempfile
 
 
+def tool(path):
+    path = Path(path)
+    if os.name == 'nt' and not path.exists() and Path(str(path) + '.exe').is_file():
+        return str(path) + '.exe'
+    return str(path)
+
+
 def link(sdk, output, ndk, engine_only=False, reuse_devices=False, mixed_dispatch=False):
     def run(args):
         proc = subprocess.run([str(x) for x in args], cwd=sdk, stderr=subprocess.PIPE, text=True)
@@ -19,7 +26,7 @@ def link(sdk, output, ndk, engine_only=False, reuse_devices=False, mixed_dispatc
     base = [os.getenv('CC', 'clang')]
     objects = []
     if ndk:
-        base = [ndk / 'llvm/bin/clang', '--target=aarch64-linux-ohos',
+        base = [tool(ndk / 'llvm/bin/clang'), '--target=aarch64-linux-ohos',
                 '--sysroot=' + str(ndk / 'sysroot')]
     syscall_census = os.getenv('HARMOSAIL_DECODER_EXPERIMENT') == 'syscall-census' and not ndk and not engine_only
     train = os.getenv('HARMOSAIL_TRAIN_DECODER') == '1'
@@ -130,7 +137,7 @@ def link(sdk, output, ndk, engine_only=False, reuse_devices=False, mixed_dispatc
                 engine.append(obj)
         with ThreadPoolExecutor(max_workers=min(os.cpu_count() or 2, 8)) as pool:
             list(pool.map(run, jobs))
-        ld = ndk / 'llvm/bin/ld.lld' if ndk else 'ld.lld'
+        ld = tool(ndk / 'llvm/bin/ld.lld') if ndk else 'ld.lld'
         roots = ['-u', 'harmosail_a32_hwcap'] if not full and (sdk/'aarch32').is_dir() else []
         if os.getenv('HARMOSAIL_LOAD_FUSION_COUNTS') == '1':
             roots += ['-u', 'harmosail_bench_load_fusion']
@@ -141,19 +148,20 @@ def link(sdk, output, ndk, engine_only=False, reuse_devices=False, mixed_dispatc
             shutil.copyfile(tmp/'el0.o', output)
             return
         device_objects = []
-        if devices:
-            seed = tmp/'disk.S'
-            sources = [('harmosail_seed', 'disk.seed')]
-            if (sdk/'root.seed').is_file():
-                sources.append(('harmosail_root', 'root.seed'))
-            if (sdk/'android-data.seed').is_file():
-                sources.extend([('harmosail_android_data', 'android-data.seed'),
-                                ('harmosail_android_args', 'android-command-line')])
-            seed.write_text('.section .rodata,"a"\n' + ''.join(
-                f'.global {label}_begin,{label}_end\n{label}_begin:\n.incbin "{name}"\n{label}_end:\n'
-                for label, name in sources))
-            run([*base, '-c', seed, '-o', tmp/'disk.o'])
-            device_objects = [tmp/'disk.o', '-L'+str(output.parent), '-lharmosail_net', '-Wl,-rpath,$ORIGIN']
+        seed = tmp/'disk.S'
+        sources = [('harmosail_seed', 'disk.seed')]
+        if (sdk/'root.seed').is_file():
+            sources.append(('harmosail_root', 'root.seed'))
+        if (sdk/'android-data.seed').is_file():
+            sources.extend([('harmosail_android_data', 'android-data.seed'),
+                            ('harmosail_android_args', 'android-command-line')])
+        seed.write_text('.section .rodata,"a"\n' + ''.join(
+            f'.global {label}_begin,{label}_end\n{label}_begin:\n.incbin "{name}"\n{label}_end:\n'
+            for label, name in sources))
+        run([*base, '-c', seed, '-o', tmp/'disk.o'])
+        device_objects = [tmp/'disk.o']
+        if (output.parent/'libharmosail_net.so').is_file():
+            device_objects.extend(['-L'+str(output.parent), '-lharmosail_net', '-Wl,-rpath,$ORIGIN'])
         if full:
             name = 'libharmosail_kernarium_full.so'
             shutil.copyfile(Path(full) / name, output.parent / name)

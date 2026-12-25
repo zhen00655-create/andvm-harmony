@@ -87,14 +87,21 @@ def venus_options(work, upstream, env):
             '-Dvulkan-include-dir='+str(headers/'include')]
 
 
+def exe(path):
+    path = Path(path)
+    if os.name == 'nt' and not path.exists() and Path(str(path) + '.exe').is_file():
+        return Path(str(path) + '.exe')
+    return path
+
+
 def cross_config(work, ndk, prefix):
     llvm = ndk/'llvm/bin'
     flags = ['--target=aarch64-linux-ohos', '--sysroot='+str(ndk/'sysroot'), '-ffixed-x18']
     cross = work/'ohos.ini'
     cross.write_text(
         "[host_machine]\nsystem='linux'\ncpu_family='aarch64'\ncpu='armv8-a'\nendian='little'\n"
-        f"[binaries]\nc={[str(llvm/'clang'), *flags]!r}\ncpp={[str(llvm/'clang++'), *flags]!r}\n"
-        f"ar={str(llvm/'llvm-ar')!r}\nstrip={str(llvm/'llvm-strip')!r}\n"
+        f"[binaries]\nc={[str(exe(llvm/'clang')), *flags]!r}\ncpp={[str(exe(llvm/'clang++')), *flags]!r}\n"
+        f"ar={str(exe(llvm/'llvm-ar'))!r}\nstrip={str(exe(llvm/'llvm-strip'))!r}\n"
         f"pkg-config={shutil.which('pkg-config')!r}\n[properties]\nneeds_exe_wrapper=true\n"
         f"pkg_config_libdir={str(prefix/'lib/pkgconfig')!r}\n")
     return cross

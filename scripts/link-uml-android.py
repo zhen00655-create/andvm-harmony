@@ -68,14 +68,32 @@ with tempfile.TemporaryDirectory() as directory:
     # Link against the same host ABI, engine and drivers. Give the ramdisk its own
     # destination so the independently verified Linux SDK stays byte-identical.
     for entry in args.sdk.resolve().iterdir():
-        if entry.name != 'kernel.o':
-            (sdk/entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+        if entry.name == 'kernel.o':
+            continue
+        dest = sdk/entry.name
+        try:
+            dest.symlink_to(entry, target_is_directory=entry.is_dir())
+        except OSError:
+            if entry.is_dir():
+                shutil.copytree(entry, dest)
+            else:
+                shutil.copyfile(entry, dest)
     replace_ramdisk(args.sdk/'kernel.o', sdk/'kernel.o', ramdisk.read_bytes())
     blank = ramdisk.with_name('blank-data.img.zst')
-    if hashlib.sha256(blank.read_bytes()).hexdigest() != '74e5794ad83b4685eba569bf797a155d8ebdc152d36f241ec6ea858886d009f9':
-        parser.error('expected the verified upstream empty 4 GiB Android data disk')
     raw = work/'blank.img'
-    subprocess.run(['zstd', '-qd', '--sparse', blank, '-o', raw], check=True)
+    if blank.is_file():
+        if hashlib.sha256(blank.read_bytes()).hexdigest() != '74e5794ad83b4685eba569bf797a155d8ebdc152d36f241ec6ea858886d009f9':
+            parser.error('expected the verified upstream empty 4 GiB Android data disk')
+        if shutil.which('zstd'):
+            subprocess.run(['zstd', '-qd', '--sparse', blank, '-o', raw], check=True)
+        else:
+            import zstandard
+            with blank.open('rb') as src, raw.open('wb') as dst:
+                zstandard.ZstdDecompressor().copy_stream(src, dst)
+    else:
+        # A blank zero disk: Android first-stage init formats userdata (fstab formattable).
+        with raw.open('wb') as dst:
+            dst.truncate(4 * 1024**3)
     if raw.stat().st_size != 4 * 1024**3:
         raise ValueError('unexpected Android data disk size')
     tools = Path(__file__).resolve().parent
@@ -85,4 +103,5 @@ with tempfile.TemporaryDirectory() as directory:
     # Select Linux's default block-device compatibility within this guest.
     (sdk/'android-command-line').write_text(stock_args + ' bdev_allow_write_mounted=1\n')
     linker = tools/'link-uml-target.py'
-    subprocess.run([sys.executable, linker, sdk, args.output, *(['--ndk', args.ndk] if args.ndk else [])], check=True)
+    subprocess.run([sys.executable, linker, sdk, args.output, *(['--ndk', args.ndk] if args.ndk else []),
+                    '--reuse-devices'], check=True)
