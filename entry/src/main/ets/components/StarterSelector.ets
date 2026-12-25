@@ -60,25 +60,50 @@ function verifyAndroidGsi(fd: number): void {
   const erofsMagic = readAt(fd, 1024, 4).getUint32(0, true) === 0xe0f5e1e2;
   const ext4Magic = readAt(fd, 1024 + 56, 2).getUint16(0, true) === 0xef53;
   if (erofsMagic || ext4Magic) return;
-  // GPT image: first partition must contain an ext4 or EROFS superblock.
+  // GPT image: locate the Android system partition by GPT name (init_boot/recovery may come first).
   const header = readAt(fd, 512, 92);
   if (header.getUint32(0) !== 0x45464920 || header.getUint32(4) !== 0x50415254) {
     throw new Error('需要原始 GSI system.img（EROFS/ext4）或 GPT 系统镜像');
   }
   const table = lba(header, 72) * 512;
-  if (table < 1024 || table + 128 > size || header.getUint32(84, true) < 128) {
+  const count = Math.min(header.getUint32(80, true), 128);
+  const entrySize = header.getUint32(84, true);
+  if (table < 1024 || table + count * entrySize > size || entrySize < 128) {
     throw new Error('GPT 分区表超出镜像范围');
   }
-  const part = readAt(fd, table, 128);
-  const start = lba(part, 32) * 512;
-  const end = (lba(part, 40) + 1) * 512;
-  if (start <= table || start + 2048 > end || end > size) {
-    throw new Error('GPT 首分区范围无效');
+  const decoder = util.TextDecoder.create('utf-16le');
+  let start = -1;
+  let fallback = -1;
+  for (let i = 0; i < count; i++) {
+    const entry = readAt(fd, table + i * entrySize, 128);
+    const bytes = new Uint8Array(entry.buffer, entry.byteOffset + 56, 72);
+    let end = 72;
+    for (let j = 0; j + 1 < 72; j += 2) {
+      if (bytes[j] === 0 && bytes[j + 1] === 0) {
+        end = j;
+        break;
+      }
+    }
+    if (end === 0) continue;
+    const nameBytes = new Uint8Array(end);
+    for (let j = 0; j < end; j++) nameBytes[j] = bytes[j];
+    const name = decoder.decodeToString(nameBytes);
+    if (name !== 'system' && name !== 'system_ext' && name !== 'product' &&
+      name !== 'vendor' && name !== 'odm') continue;
+    const first = lba(entry, 32) * 512;
+    const last = (lba(entry, 40) + 1) * 512;
+    if (first <= table || last > size || last <= first) continue;
+    if (name === 'system') start = first;
+    if (fallback < 0) fallback = first;
+  }
+  if (start < 0) start = fallback;
+  if (start < 0) {
+    throw new Error('GPT 缺少 system / vendor / product 等 Android 分区');
   }
   const partErofs = readAt(fd, start + 1024, 4).getUint32(0, true) === 0xe0f5e1e2;
   const partExt4 = readAt(fd, start + 1024 + 56, 2).getUint16(0, true) === 0xef53;
   if (!partErofs && !partExt4) {
-    throw new Error('GPT 首分区未包含 Android 系统文件系统');
+    throw new Error('Android 系统分区未包含 EROFS/ext4 文件系统');
   }
 }
 
