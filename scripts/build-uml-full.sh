@@ -13,7 +13,11 @@ printf '%s\n' 'USER_CFLAGS += -DUML_HOST_DARWIN -ffixed-x18 -D_GNU_SOURCE' >> "$
 export HARMOSAIL_DUAL_CPU=${HARMOSAIL_DUAL_CPU:-1}
 if [[ ${HARMOSAIL_CPUSET_PROFILE:-0} == 1 ]]; then HARMOSAIL_DUAL_CPU=0; fi
 config=$out/full.fragment
-cp "$root/kernel/uml/full/kernel.fragment" "$config"
+if [[ -f "$root/kernel/uml/android/android-uml.config" ]]; then
+    cp "$root/kernel/uml/android/android-uml.config" "$config"
+else
+    cp "$root/kernel/uml/full/kernel.fragment" "$config"
+fi
 if [[ ${HARMOSAIL_CPUSET_PROFILE:-0} == 1 ]]; then
     cat "$root/kernel/uml/android/services.fragment" >>"$config"
     # Import the same IPv4/v6, netfilter and virtual Wi-Fi settings as the
