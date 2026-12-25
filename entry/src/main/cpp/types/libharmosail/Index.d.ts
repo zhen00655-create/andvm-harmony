@@ -94,3 +94,16 @@ export const terminalReportLocation: (latitude: number, longitude: number, accur
 export const terminalSetCaptureAllowed: (enabled: boolean) => boolean;
 export const terminalSetSshForward: (enabled: boolean) => boolean;
 export const terminalSshAddresses: () => string;
+
+export interface RomImportStatus {
+  running: boolean;
+  done: boolean;
+  ok: boolean;
+  cancelled: boolean;
+  percent: number;
+  stage: string;
+  message: string;
+}
+export const importRomStart: (sourceFd: number, outputFd: number) => void;
+export const importRomStatus: () => RomImportStatus;
+export const importRomCancel: () => void;

@@ -79,25 +79,28 @@ with tempfile.TemporaryDirectory() as directory:
             else:
                 shutil.copyfile(entry, dest)
     replace_ramdisk(args.sdk/'kernel.o', sdk/'kernel.o', ramdisk.read_bytes())
+    tools = Path(__file__).resolve().parent
     blank = ramdisk.with_name('blank-data.img.zst')
     raw = work/'blank.img'
-    if blank.is_file():
-        if hashlib.sha256(blank.read_bytes()).hexdigest() != '74e5794ad83b4685eba569bf797a155d8ebdc152d36f241ec6ea858886d009f9':
-            parser.error('expected the verified upstream empty 4 GiB Android data disk')
+    if blank.is_file() and hashlib.sha256(blank.read_bytes()).hexdigest() == '74e5794ad83b4685eba569bf797a155d8ebdc152d36f241ec6ea858886d009f9':
         if shutil.which('zstd'):
             subprocess.run(['zstd', '-qd', '--sparse', blank, '-o', raw], check=True)
         else:
             import zstandard
             with blank.open('rb') as src, raw.open('wb') as dst:
                 zstandard.ZstdDecompressor().copy_stream(src, dst)
+        if raw.stat().st_size != 4 * 1024**3:
+            raise ValueError('unexpected Android data disk size')
+        subprocess.run([sys.executable, tools/'uml-disk-seed.py', raw, sdk/'android-data.seed'], check=True)
     else:
-        # A blank zero disk: Android first-stage init formats userdata (fstab formattable).
-        with raw.open('wb') as dst:
-            dst.truncate(4 * 1024**3)
-    if raw.stat().st_size != 4 * 1024**3:
-        raise ValueError('unexpected Android data disk size')
-    tools = Path(__file__).resolve().parent
-    subprocess.run([sys.executable, tools/'uml-disk-seed.py', raw, sdk/'android-data.seed'], check=True)
+        # The carrier's check_gpt()/open_disk() require a real GPT on the 4 GiB
+        # writable data disk (misc/metadata/userdata).  A zero-filled disk is
+        # rejected before the kernel starts, so synthesise the documented
+        # Kernarium data-disk layout (capacity 4 GiB) and store its sparse seed.
+        subprocess.run([sys.executable, tools/'make-android-data-disk.py',
+                        '--seed', sdk/'android-data.seed', '--capacity-gib', '4'], check=True)
+        if not (sdk/'android-data.seed').stat().st_size:
+            raise ValueError('Android data disk seed is empty')
     stock_args = (tools.parent/'kernel/uml/android/kernel-command-line.txt').read_text().strip()
     # apexd holds an already-open loop descriptor while mounting its package.
     # Select Linux's default block-device compatibility within this guest.

@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 void registerTerminal(napi_env, napi_value);
+void registerRomImport(napi_env, napi_value);
 napi_value hasUml(napi_env, napi_callback_info);
 napi_value bootUml(napi_env, napi_callback_info);
 
@@ -101,6 +102,7 @@ napi_value decompressStarter(napi_env env, napi_callback_info info) {
 }
 napi_value init(napi_env env, napi_value exports) {
     registerTerminal(env, exports);
+    registerRomImport(env, exports);
     napi_property_descriptor methods[] = {
         {"decompressStarter", nullptr, decompressStarter},
         {"hasUml", nullptr, hasUml}, {"bootUml", nullptr, bootUml},

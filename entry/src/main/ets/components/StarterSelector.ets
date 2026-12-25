@@ -10,6 +10,14 @@ function decompress(sourceFd: number, outputFd: number): void {
   guest.decompressStarter(sourceFd, outputFd);
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise<void>((resolve: () => void) => {
+    setTimeout(() => {
+      resolve();
+    }, ms);
+  });
+}
+
 PersistentStorage.persistProp<string>('umlBootDisk', '');
 let checkedPendingImports: boolean = false;
 
@@ -121,6 +129,7 @@ export struct StarterSelector {
   @State choices: string[] = [];
   @State message: string = '';
   @State importing: boolean = false;
+  @State otaImporting: boolean = false;
 
   aboutToAppear(): void {
     try {
@@ -147,10 +156,61 @@ export struct StarterSelector {
       const dialog = new picker.DocumentViewPicker(this.getUIContext().getHostContext()!);
       const files = await dialog.select({
         maxSelectNumber: 1,
-        fileSuffixFilters: ['Android ROM 包|.img,.erofs,.zst']
+        fileSuffixFilters: ['Android ROM 包|.zip,.ozip,.bin,.img,.erofs,.zst']
       });
       if (files.length === 0) return;
       const filename = decodeURIComponent(files[0].split('/').pop() ?? 'system.img');
+      if (/\.(zip|ozip|bin)$/i.test(filename)) {
+        const stem = filename.replace(/\.(zip|ozip|bin)$/i, '')
+          .replace(/[^A-Za-z0-9_.-]+/g, '-').slice(0, 60) || 'ROM';
+        const name = 'harmosail-vm-' + util.generateRandomUUID() + '-' + stem + '.android';
+        temporary = this.filesDir + '/' + name + '.part';
+        this.otaImporting = true;
+        this.message = '正在分析 ROM 包';
+        try {
+          const source = await fileIo.open(files[0], fileIo.OpenMode.READ_ONLY);
+          try {
+            const destination = await fileIo.open(temporary, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
+            try {
+              guest.importRomStart(source.fd, destination.fd);
+              while (true) {
+                const status = guest.importRomStatus();
+                if (status.stage) {
+                  this.message = status.running && status.percent > 0 ?
+                    status.stage + ' · ' + status.percent + '%' : status.stage;
+                }
+                if (!status.running) {
+                  if (status.done && status.ok) break;
+                  throw new Error(status.cancelled ? '已取消导入' : (status.message || 'ROM 包导入失败'));
+                }
+                await delay(400);
+              }
+              await fileIo.fsync(destination.fd);
+            } finally {
+              await fileIo.close(destination);
+            }
+          } finally {
+            await fileIo.close(source);
+          }
+        } finally {
+          this.otaImporting = false;
+        }
+        this.message = '正在校验生成的系统盘';
+        const check = await fileIo.open(temporary, fileIo.OpenMode.READ_ONLY);
+        try {
+          verifyAndroidGsi(check.fd);
+        } finally {
+          await fileIo.close(check);
+        }
+        await fileIo.rename(temporary, this.filesDir + '/' + name);
+        temporary = '';
+        this.choices = [...this.choices, name];
+        this.nextDisk = name;
+        this.message = guest.hasAndroidLinux() ?
+          ('ROM 已导入：' + label(name) + '，重启 AndVM 鸿蒙版后启动') :
+          ('ROM 已导入：' + label(name) + '；但 libharmosail_android.so 尚未注入，当前无法开机');
+        return;
+      }
       const compressed = /\.zst$/i.test(filename);
       const unpacked = filename.replace(/\.zst$/i, '');
       if (!/\.(img|erofs|android)$/i.test(unpacked)) {
@@ -211,7 +271,7 @@ export struct StarterSelector {
 
   private menu(): MenuElement[] {
     const items: MenuElement[] = [
-      { value: '导入 ROM 包（GSI .img / .erofs / .zst）', action: () => { this.importRom(); } }
+      { value: '导入 ROM 包（OTA ZIP / payload.bin / GSI 镜像）', action: () => { this.importRom(); } }
     ];
     if (this.nextDisk) {
       items.push({ value: '清除下次启动盘', action: () => { this.nextDisk = ''; this.message = ''; } });
@@ -236,6 +296,10 @@ export struct StarterSelector {
     Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
       Button('ROM 包 · ' + label(this.nextDisk)).id('uml-starter').fontSize(14).height(42).borderRadius(9).backgroundColor(this.palette.raised).fontColor(this.palette.foreground)
         .enabled(!this.importing).bindMenu(this.menu())
+      if (this.otaImporting) {
+        Button('取消导入').id('uml-cancel-rom-import').fontSize(14).height(42).borderRadius(9).backgroundColor(this.palette.raised).fontColor(this.palette.foreground)
+          .onClick(() => { guest.importRomCancel(); })
+      }
       if (this.beforeBoot || this.nextDisk !== this.bootDisk) {
         Button(this.beforeBoot ? '启动所选系统' : '重启并切换').id('uml-restart-system').fontSize(14).height(42).borderRadius(9).backgroundColor(this.palette.accent).fontColor(this.palette.onAccent)
           .enabled(!this.importing).onClick(() => this.restart())

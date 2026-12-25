@@ -143,7 +143,7 @@ struct AndVmHome {
         Text('虚拟机（' + this.vms.length + '）')
           .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette.foreground)
         if (this.vms.length === 0) {
-          Text('还没有 ROM。请点击下方「ROM 包 → 导入 ROM 包」选择 GSI system.img / EROFS 镜像（.img / .erofs / .zst）。')
+          Text('还没有 ROM。请点击下方「ROM 包 → 导入 ROM 包」选择 OTA 卡刷包（.zip / payload.bin）或完整系统盘镜像（.img / .erofs / .zst）。')
             .fontSize(12).fontColor(this.palette.muted).width('100%')
         } else {
           ForEach(this.vms, (entry: VmEntry) => {
