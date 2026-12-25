@@ -1,0 +1,78 @@
+--- a/execute.c
++++ b/execute.c
+@@ -55,0 +56 @@
++	unsigned long generation;
+@@ -273,0 +275,6 @@
++}
++
++extern u64 harmosail_code_stamp(unsigned long, unsigned long, const void *) __attribute__((weak));
++u64 harmosail_decoder_stamp(CPU *cpu, u64 page, const void *host)
++{
++    return harmosail_code_stamp ? harmosail_code_stamp(dispatch(cpu)->generation, page, host) : 0;
+@@ -337 +344 @@
+-	struct el0_dispatch d = { .regs = regs, .cache = &carrier_pages };
++	struct el0_dispatch d = { .regs = regs, .cache = &carrier_pages, .generation = generation };
+--- a/predecode.c
++++ b/predecode.c
+@@ -555,0 +556,21 @@
++/* A serial identifies immutable bytes in a physical frame. Only decoded
++ * operands survive a dispatch. Revalidate execute permission, the current
++ * address space and the frame identity before using them again. */
++extern u64 harmosail_decoder_stamp(CPU *, u64, const void *);
++static PDEnt *decode_eight(u64 stamp, unsigned group, const u8 *source)
++{
++    struct Group { u64 stamp; unsigned group; PDEnt words[8]; };
++    static _Thread_local struct Group groups[2048];
++    struct Group *slot = &groups[(stamp * 131u + group) & 2047];
++    if (slot->stamp != stamp || slot->group != group) {
++        for (unsigned i = 0; i < 8; ++i) {
++            u32 word;
++            __builtin_memcpy(&word, source + 4*i, sizeof(word));
++            pd_fill(&slot->words[i], word);
++        }
++        slot->group = group;
++        slot->stamp = stamp;
++    }
++    return slot->words;
++}
++
+@@ -571,0 +593,2 @@
++    PDEnt *immutable = NULL;
++    u64 group_base = 0, checked_page = UINT64_MAX, stamp = 0;
+@@ -835,6 +858,2 @@
+-        if ((linear) && LIKELY((current & 4095) != 0)) { \
+-            instruction += 4; \
+-            ++e; \
+-            __builtin_memcpy(&insn, instruction, sizeof(insn)); \
+-        } else { \
+-            if (UNLIKELY(!fetch(c, &code, current, &insn))) goto leave; \
++        if (immutable) { \
++            if (pc - group_base >= 32 || (pc & 3)) goto fetch_target; \
+@@ -842 +861,4 @@
+-            e = &entries[(current >> 2) & PD_MASK]; \
++            e = &immutable[(pc - group_base) >> 2]; \
++            insn = e->insn; \
++            pc += 4; \
++            goto *pd_tab[e->op]; \
+@@ -843,0 +866,4 @@
++        if (!(linear) || UNLIKELY(!(current & 4095))) goto fetch_target; \
++        instruction += 4; \
++        ++e; \
++        __builtin_memcpy(&insn, instruction, sizeof(insn)); \
+@@ -852,0 +879 @@
++fetch_target:
+@@ -854,0 +882,14 @@
++    if (checked_page != code.page) {
++        checked_page = code.page;
++        stamp = harmosail_decoder_stamp(c, code.page, code.host);
++    }
++    if (stamp) {
++        unsigned offset = pc & 4095;
++        group_base = pc & ~(u64)31;
++        immutable = decode_eight(stamp, offset / 32, code.host + (offset & ~31u));
++        e = &immutable[(offset & 31) >> 2];
++        insn = e->insn;
++        pc += 4;
++        goto *pd_tab[e->op];
++    }
++    immutable = NULL;

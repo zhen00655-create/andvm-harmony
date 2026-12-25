@@ -1,0 +1,85 @@
+diff --git a/dyn.lds.S b/dyn.lds.S
+index 21cb40a..ea1514b 100644
+--- a/dyn.lds.S
++++ b/dyn.lds.S
+@@ -3,19 +3,20 @@
+ 
+ OUTPUT_FORMAT(ELF_FORMAT)
+ OUTPUT_ARCH(ELF_ARCH)
+-ENTRY(_start)
++
+ jiffies = jiffies_64;
+ 
+ VERSION {
+   {
++    global: harmosail_native_run; harmosail_native_run_v2; harmosail_native_run_v3; harmosail_native_run_v4; harmosail_guest_ram_mib; harmosail_guest_max_ram_mib; harmosail_guest_max_cpus; harmosail_secondary_cpu_us; harmosail_guest_end_kind; harmosail_guest_asleep; harmosail_guest_wake; harmosail_pressure_deadline; harmosail_space_monitor_enable; harmosail_space_resume; harmosail_guest_background; harmosail_session_visible; harmosail_take_restart_notice; harmosail_set_desktop_requested; harmosail_set_capture_allowed;
+     local: *;
+   };
+ }
+ 
+ SECTIONS
+ {
+-  PROVIDE (__executable_start = START);
+-  . = START + SIZEOF_HEADERS;
++  PROVIDE (__executable_start  = 0);
++  .  = 0 + SIZEOF_HEADERS;
+   .interp         : { *(.interp) }
+   __binary_start = .;
+   /* The iOS signed carrier aliases executable bytes at the Darwin host-page
+@@ -180,8 +181,12 @@ SECTIONS
+   . = ALIGN(32 / 8);
+   }
+    __bss_stop = .;
+-  _end = .;
+-  PROVIDE (end = .);
++  .harmosail_window ALIGN(0x10000) (NOLOAD) : {
++    _end = .; PROVIDE (end = .);
++    __harmosail_window_begin = .;
++    . += 3072M;
++    __harmosail_window_end = .;
++  }
+ 
+   STABS_DEBUG
+   DWARF_DEBUG
+diff --git a/um_arch.c b/um_arch.c
+index a350b79..1c36d4f 100644
+--- a/um_arch.c
++++ b/um_arch.c
+@@ -473,25 +473,8 @@ static unsigned long __init darwin_native_auxiliary_size(
+ static unsigned long __init get_top_address(char **envp)
+ {
+ #ifdef UML_HOST_DARWIN
+-	unsigned long memory = (physmem_size + PAGE_SIZE - 1) & PAGE_MASK;
+-	unsigned long auxiliary = darwin_native_auxiliary_size(memory);
+-	unsigned long native_start =
+-		(unsigned long)__binary_start & PAGE_MASK;
+-
+-	/*
+-	 * The host relocates one ET_DYN image into either iOS's low signed window
+-	 * or macOS's high native window. Derive the kernel top from that runtime
+-	 * base and the same RAM-scaled auxiliary rule instead of baking either
+-	 * platform's host ceiling into the shared image.
+-	 */
+-	(void)envp;
+-	if (native_start >= UML_DARWIN_GUEST_ADDRESS_LIMIT ||
+-	    memory > UML_DARWIN_GUEST_ADDRESS_LIMIT - native_start ||
+-	    auxiliary > UML_DARWIN_GUEST_ADDRESS_LIMIT - native_start - memory) {
+-		os_warn("Darwin native window exceeds guest address limit\n");
+-		exit(1);
+-	}
+-	uml_darwin_native_end = native_start + memory + auxiliary;
++	extern char __harmosail_window_end[];
++	uml_darwin_native_end = (unsigned long)__harmosail_window_end;
+ 	return uml_darwin_native_end;
+ #else
+ 	unsigned long top_addr = (unsigned long) &top_addr;
+@@ -566,7 +549,9 @@ int __init __no_stack_protector linux_main(int argc, char **argv, char **envp)
+ 
+ 	get_host_cpu_features(parse_host_cpu_flags, parse_cache_line);
+ 
++	#ifndef UML_HOST_DARWIN
+ 	brk_start = (unsigned long) sbrk(0);
++#endif
+ #ifdef UML_HOST_DARWIN
+ 	/* libSystem's brk is unrelated to the embedded high-address ELF. */
+ 	brk_start = UML_ROUND_UP((unsigned long)&_end);

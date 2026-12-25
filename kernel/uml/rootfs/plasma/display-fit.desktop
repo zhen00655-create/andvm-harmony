@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=HarmoSail desktop sizing
+OnlyShowIn=KDE;
+TryExec=/run/harmosail/display-fit
+Exec=/run/harmosail/display-fit
+NoDisplay=true

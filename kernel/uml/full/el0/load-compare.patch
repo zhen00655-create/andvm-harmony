@@ -1,0 +1,41 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -1291,0 +1292,22 @@
++/* Match the live compare and branch in one executable page. Scanner
++ * tables use this sequence with many different registers and constants. */
++#define NEXT_LOADED() do { \
++        if (!*event && e->rd != 31 && budget > 2 && (current & 4095) <= 4084) { \
++            u32 compare, branch; \
++            __builtin_memcpy(&compare, instruction + 4, 4); \
++            __builtin_memcpy(&branch, instruction + 8, 4); \
++            if ((compare & 0x7f80001fu) == 0x7100001fu && \
++                ((compare >> 5) & 31) == e->rd && (branch & 0xff000010u) == 0x54000000u) { \
++                u64 imm = (compare >> 10) & 4095; \
++                if (compare & (1u << 22)) imm <<= 12; \
++                pd_awc(reg_x(c, e->rd), ~imm, 1, compare >> 31, &c->nzcv); \
++                current = pc + 4; \
++                s64 delta = ((s32)(branch << 8) >> 13) * (s64)4; \
++                pc = current + (pd_condition(c->nzcv, branch & 15) ? (u64)delta : 4); \
++                budget -= 2; \
++                NEXT_TARGET; \
++            } \
++        } \
++        NEXT; \
++    } while (0)
++
+@@ -1297 +1319 @@
+-        NEXT;
++        NEXT_LOADED();
+@@ -1303 +1325 @@
+-        NEXT;
++        NEXT_LOADED();
+@@ -1309 +1331 @@
+-        NEXT;
++        NEXT_LOADED();
+@@ -1315 +1337 @@
+-        NEXT;
++        NEXT_LOADED();
+@@ -1442,0 +1465 @@
++        if (e->op >= PD_LDR64RO && e->op <= PD_LDRHRO) NEXT_LOADED();
+@@ -1603,0 +1627 @@
++#undef NEXT_LOADED

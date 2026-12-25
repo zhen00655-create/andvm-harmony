@@ -1,0 +1,32 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -569,0 +570,14 @@
++/* Keep the uncommon word lookup outside the replicated dispatch tails.
++ * A decoded slot contains operands and a signed-table label offset only. */
++static __attribute__((noinline)) void pd_refill(PDEnt *slot, u32 word, const void *const *targets,
++                                                const void *generic)
++{
++    static _Thread_local PDEnt by_word[8192];
++    PDEnt *decoded = &by_word[(word * 2654435761u) >> 19];
++    if (decoded->insn != word) {
++        pd_fill(decoded, word);
++        decoded->target_offset = (const char *)targets[decoded->op] - (const char *)generic;
++    }
++    *slot = *decoded;
++}
++
+@@ -800,4 +813,0 @@
+-    /* One word always decodes to the same operands regardless of address.
+-     * Only a label from the signed opcode table can supply the offset.
+-     * A zero-initialized entry decodes UDF #0 to the generic handler. */
+-    static _Thread_local PDEnt by_word[8192];
+@@ -805,8 +815 @@
+-        if (UNLIKELY(e->insn != insn)) { \
+-            PDEnt *shared = &by_word[(insn * 2654435761u) >> 19]; \
+-            if (shared->insn != insn) { \
+-                pd_fill(shared, insn); \
+-                shared->target_offset = (const char *)pd_tab[shared->op] - (const char *)&&L_GENERIC; \
+-            } \
+-            *e = *shared; \
+-        } \
++        if (UNLIKELY(e->insn != insn)) pd_refill(e, insn, pd_tab, &&L_GENERIC); \

@@ -1,0 +1,33 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -570 +570 @@
+-void pd_run(CPU *c, unsigned budget, const int *event, PDEnt *entries) {
++void pd_run(CPU *c, unsigned budget, const int *event, PDEnt *entries, u64 *hot_loop) {
+@@ -787,0 +788,4 @@
++#ifdef HARMOSAIL_KERNARIUM_BLOCKS
++    u64 last_loop = UINT64_MAX;
++    unsigned loop_visits = 0;
++#endif
+@@ -810,0 +815,13 @@
++/* An entry sampled every few thousand instructions can miss small loops
++ * entirely. Hand a repeated nearby back-edge to the signed block builder
++ * at the exact target PC. The normal kernel return still polls interrupts. */
++#ifdef HARMOSAIL_KERNARIUM_BLOCKS
++#define OBSERVE_LOOP(linear) do { \
++        if (!(linear) && hot_loop && pc <= current && current - pc < 256) { \
++            if (pc != last_loop) { last_loop = pc; loop_visits = 0; } \
++            if (++loop_visits == 24) { *hot_loop = pc; goto leave; } \
++        } \
++    } while (0)
++#else
++#define OBSERVE_LOOP(linear) ((void)0)
++#endif
+@@ -812,0 +830 @@
++        OBSERVE_LOOP(linear); \
+@@ -1640,0 +1659 @@
++#undef OBSERVE_LOOP
+--- a/predecode.h
++++ b/predecode.h
+@@ -149 +149 @@
+-void pd_run(CPU *c, unsigned budget, const int *event, PDEnt *entries);
++void pd_run(CPU *c, unsigned budget, const int *event, PDEnt *entries, u64 *hot_loop);

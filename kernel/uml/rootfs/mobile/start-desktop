@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=HarmoSail
+export HARMOSAIL_WESTON_RESIZE=1
+backend=/usr/local/lib/harmosail/drm-backend.so
+[ ! -r /run/harmosail/drm-backend.so ] || backend=/run/harmosail/drm-backend.so
+if [ -r "$backend" ] && [ "$(weston --version)" = 'weston 14.0.2' ]; then
+    export WESTON_MODULE_MAP="drm-backend.so=$backend;desktop-shell.so=$(dirname "$backend")/desktop-shell.so"
+fi
+mkdir -p "$HOME/.local/state/harmosail"
+umask 077
+config=/usr/local/share/harmosail/weston.ini
+[ ! -r /run/harmosail/weston.ini ] || config=/run/harmosail/weston.ini
+# Keep config and binary from the same signed payload on existing disks.
+# The virtual monitor follows device pixels; clients draw at output scale.
+scale=1
+for modes in /sys/class/drm/card*-Virtual-*/modes; do
+    [ -r "$modes" ] || continue
+    if head -n1 "$modes" | awk -Fx '{exit !($1 > 1200 || $2 > 1200)}'; then scale=2; fi
+    break
+done
+client=/usr/local/lib/harmosail/harmosail-desktop
+[ ! -x /run/harmosail/harmosail-desktop ] || client=/run/harmosail/harmosail-desktop
+sed -e "s|^client=.*|client=$client|" -e "/^name=Virtual-1$/a scale=$scale" "$config" > "$XDG_RUNTIME_DIR/harmosail-weston.ini"
+config="$XDG_RUNTIME_DIR/harmosail-weston.ini"
+exec dbus-run-session -- weston --backend=drm --socket=harmosail-wayland \
+    --config="$config" --log="$HOME/.local/state/harmosail/weston.log"

@@ -1,0 +1,133 @@
+name: Build ARM64 Linux and HarmonyOS app
+on:
+  workflow_dispatch:
+    inputs:
+      phone_hap:
+        description: Build the full unsigned HarmonyOS HAP for local signing
+        type: boolean
+        default: false
+      release_app:
+        description: Build a full unsigned Release APP for local distribution signing
+        type: boolean
+        default: false
+      android_gsi:
+        description: Include the verified Android 17 init_boot kernel backend for GSI booting
+        type: boolean
+        default: true
+      recipient_certificate:
+        description: Optional base64 DER RSA certificate overriding HARMOSAIL_BUILD_RECIPIENT
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      RECIPIENT: ${{ inputs.recipient_certificate || vars.HARMOSAIL_BUILD_RECIPIENT }}
+      HARMOSAIL_DUAL_CPU: '1'
+      HARMOSAIL_RELEASE_APP: ${{ inputs.release_app }}
+      ANDVM_ANDROID_BOOT_URL: ${{ inputs.android_gsi && vars.ANDVM_ANDROID_BOOT_URL || '' }}
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: imxieyi/Kernarium
+          ref: 9bda5e83127a1d56970eabe15f68be02083cfc22
+          path: upstream
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: gregkh/linux
+          ref: f45ed76d6791cf72ff1265ee93511175bbbc2f18
+          path: linux
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: sylirre/arm64emu-user
+          ref: 90fe88ca71794d29eecddc4b8925d68b79a2c342
+          path: el0-source
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          mkdir -m700 "$RUNNER_TEMP/private"
+          bash scripts/ci-apt-update.sh >"$RUNNER_TEMP/private/dependencies.log" 2>&1
+          sudo apt-get install -y clang llvm lld flex bison bc libelf-dev libssl-dev musl-tools cpio libglib2.0-dev e2fsprogs erofs-utils squashfs-tools genisoimage dosfstools exfatprogs libdrm-dev meson ninja-build python3-yaml libegl-dev libgles-dev libgl1-mesa-dri libvulkan-dev mesa-vulkan-drivers python3-mako libwayland-dev plasma-wayland-protocols python3-asn1crypto python3-cryptography debootstrap debian-archive-keyring gdisk zstd >>"$RUNNER_TEMP/private/dependencies.log" 2>&1
+      - name: Prepare HarmonyOS toolchain
+        if: inputs.phone_hap || inputs.release_app
+        env:
+          CLI_URL: ${{ secrets.HARMOSAIL_PERF_CLI_URL }}
+        run: |
+          test -n "$CLI_URL" && test -n "$RECIPIENT"
+          curl -fsSL --retry 3 --output "$RUNNER_TEMP/harmony-cli.zip" "$CLI_URL" 2>"$RUNNER_TEMP/private/toolchain.log"
+          echo "1a37d1f867ca47da49df947850d2f0fdaf696bc5b0c277e35249577159a47aed  $RUNNER_TEMP/harmony-cli.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/harmony-cli.zip" -d "$RUNNER_TEMP/harmony"
+          rm "$RUNNER_TEMP/harmony-cli.zip"
+          echo "DEVECO_HOME=$RUNNER_TEMP/harmony/command-line-tools" >> "$GITHUB_ENV"
+          echo "DEVECO_SDK_HOME=$RUNNER_TEMP/harmony/command-line-tools/sdk" >> "$GITHUB_ENV"
+      - name: Build Virgl renderer
+        run: python3 scripts/build-virgl.py "$RUNNER_TEMP/renderer" --venus-kernarium upstream >"$RUNNER_TEMP/private/renderer.log" 2>&1
+      - name: Build ARM64 UML and run guest regressions
+        env:
+          HARMOSAIL_VIRGL_PREFIX: ${{ runner.temp }}/renderer/venus/linux
+        run: |
+          scripts/build-uml-core.sh upstream linux "$RUNNER_TEMP/uml" >"$RUNNER_TEMP/private/kernel.log" 2>&1
+          "$RUNNER_TEMP/uml/test-boot" >"$RUNNER_TEMP/private/boot.log" 2>&1
+      - name: Build Debian and pure Kernarium HarmonyOS package
+        if: inputs.phone_hap || inputs.release_app
+        run: scripts/ci-phone-hap.sh >"$RUNNER_TEMP/private/phone.log" 2>&1
+      - name: Encrypt SDK and HAP for local signing
+        if: ${{ success() && env.RECIPIENT != '' }}
+        run: |
+          printf '%s' "$RECIPIENT" | base64 -d | openssl x509 -inform DER -out "$RUNNER_TEMP/recipient.pem"
+          tar -C "$RUNNER_TEMP/uml/artifact" -czf - . | openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -out "$RUNNER_TEMP/uml-sdk.cms" "$RUNNER_TEMP/recipient.pem"
+          hap=entry/build/default/outputs/default/AndVMHarmony-unsigned.hap
+          if test -f "$hap"; then
+            openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in "$hap" -out "$RUNNER_TEMP/phone-hap.cms" "$RUNNER_TEMP/recipient.pem"
+          fi
+          app=build/outputs/default/HarmoSail-unsigned.app
+          if test -f "$app"; then
+            openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in "$app" -out "$RUNNER_TEMP/release-app.cms" "$RUNNER_TEMP/recipient.pem"
+          fi
+      - name: Encrypt detailed build records
+        if: ${{ always() && env.RECIPIENT != '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/private"
+          printf '%s' "$RECIPIENT" | base64 -d | openssl x509 -inform DER -out "$RUNNER_TEMP/recipient.pem"
+          tar -C "$RUNNER_TEMP" -czf - private | openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -out "$RUNNER_TEMP/build-records.cms" "$RUNNER_TEMP/recipient.pem"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() && env.RECIPIENT != '' }}
+        with:
+          name: harmosail-build-records-sealed
+          path: ${{ runner.temp }}/build-records.cms
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ success() && env.RECIPIENT != '' }}
+        with:
+          name: harmosail-sdk-sealed
+          path: ${{ runner.temp }}/uml-sdk.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ success() && (inputs.phone_hap || inputs.release_app) }}
+        with:
+          name: harmosail-unsigned-hap-sealed
+          path: ${{ runner.temp }}/phone-hap.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ success() && inputs.release_app }}
+        with:
+          name: harmosail-release-app-sealed
+          path: ${{ runner.temp }}/release-app.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error

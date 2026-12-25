@@ -1,0 +1,25 @@
+--- a/execute.c
++++ b/execute.c
+@@ -337,7 +336,0 @@
+-	struct el0_dispatch d = { .regs = regs, .cache = &carrier_pages };
+-	if (__builtin_expect(++d.cache->epoch == 4096, 0)) {
+-		memset(d.cache->slots, 0, sizeof(d.cache->slots));
+-		d.cache->epoch = 1;
+-	}
+-	d.epoch = d.cache->epoch;
+-	CPU *cpu = &d.cpu;
+@@ -345 +337,0 @@
+-	if (regs->pstate & 0x10) return harmosail_enter_a32(regs, f, tls, &d);
+@@ -352 +344 @@
+-	if (!stepping && !(f->fpcr & 0x9f00U)) {
++	if (!(regs->pstate & 0x10) && !stepping && !(f->fpcr & 0x9f00U)) {
+@@ -384,0 +377,9 @@
++	// Create decoder state only when this entry will use it.
++	struct el0_dispatch d = { .regs = regs, .cache = &carrier_pages };
++	if (__builtin_expect(++d.cache->epoch == 4096, 0)) {
++		memset(d.cache->slots, 0, sizeof(d.cache->slots));
++		d.cache->epoch = 1;
++	}
++	d.epoch = d.cache->epoch;
++	CPU *cpu = &d.cpu;
++	if (regs->pstate & 0x10) return harmosail_enter_a32(regs, f, tls, &d);

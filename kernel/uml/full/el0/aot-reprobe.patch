@@ -1,0 +1,27 @@
+--- a/execute.c
++++ b/execute.c
+@@ -318,0 +319,2 @@
++extern unsigned harmosail_reprobe_interval(void) __attribute__((weak));
++extern int harmosail_reprobe_entry(const uint32_t *, u64, u64) __attribute__((weak));
+@@ -395,0 +398,7 @@
++    unsigned slices = 8;
++    const unsigned probe_interval = loop_hint && harmosail_reprobe_interval && harmosail_reprobe_entry &&
++                                    harmosail_code_stamp ? harmosail_reprobe_interval() : 0;
++    if (probe_interval == 128 || probe_interval == HARMOSAIL_COLD_SLICE) {
++        slices = slices * HARMOSAIL_COLD_SLICE / probe_interval;
++        budget = probe_interval;
++    }
+@@ -405 +414,12 @@
+-			for (unsigned slice = 1; slice < 8; ++slice) {
++			for (unsigned slice = 1; slice < slices; ++slice) {
++                if (probe_interval && !cpu->excl_valid && !(cpu->pc & 3)) {
++                    // A scheduling hint only. Use a translation already touched
++                    // by this dispatch; the next entry validates execute access,
++                    // immutable lifetime and the signed image again.
++                    u64 base = cpu->pc & ~4095ULL;
++                    const uint32_t *page = (const uint32_t *)cached_address(&d, base, ACC_EXEC);
++                    if (page) {
++                        u64 stamp = harmosail_code_stamp(generation, base, page);
++                        if (stamp && harmosail_reprobe_entry(page, stamp, cpu->pc)) break;
++                    }
++                }

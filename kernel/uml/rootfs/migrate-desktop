@@ -1,0 +1,31 @@
+#!/bin/sh
+# The old ext4 partition is never opened for writing, including journal replay.
+set -eu
+stage=/lower/run/harmosail-migration
+mount -t tmpfs -o mode=755 tmpfs /lower/run
+mkdir -p "$stage/original" "$stage/baseline" "$stage/state"
+# With noload, an unclean volume could present stale directory entries. The
+# original must have completed a normal shutdown before it is used as input.
+info=$(/sbin/dumpe2fs -h /dev/ubdc1 2>/dev/null) || exit 1
+clean=0
+while IFS=: read -r key value; do
+    case "$key" in
+        'Filesystem state') set -- $value; [ "$*" = clean ] && clean=1 ;;
+        'Filesystem features') case " $value " in *" needs_recovery "*) exit 1 ;; esac ;;
+    esac
+done <<END
+$info
+END
+if [ "$clean" != 1 ]; then
+    echo 'HarmoSail: shut down the original Debian cleanly before migration.'
+    exit 1
+fi
+mount -t ext4 -o ro,noload /dev/ubdc1 "$stage/original"
+mount -o bind /lower "$stage/baseline"
+mount -o bind /state "$stage/state"
+cp /sbin/migrate-desktop.py "$stage/migrate.py"
+chroot /lower /usr/bin/python3 /run/harmosail-migration/migrate.py
+umount "$stage/state"
+umount "$stage/baseline"
+umount "$stage/original"
+umount /lower/run

@@ -1,0 +1,17 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -14,0 +15,2 @@
++extern bool harmosail_read_pair(CPU *, u64, bool, u64 *, u64 *);
++extern bool harmosail_write_pair(CPU *, u64, bool, u64, u64);
+@@ -1448 +1449,0 @@
+-        unsigned esz = is64 ? 8 : 4;
+@@ -1452,2 +1453 @@
+-        if (!mem_read(c, addr, esz, &a)) NEXT;
+-        if (!mem_read(c, addr + esz, esz, &b)) NEXT;
++        if (!harmosail_read_pair(c, addr, is64, &a, &b)) NEXT;
+@@ -1464 +1463,0 @@
+-        unsigned esz = is64 ? 8 : 4;
+@@ -1467,2 +1466 @@
+-        if (!mem_write(c, addr, esz, reg_x(c, e->rd))) NEXT;
+-        if (!mem_write(c, addr + esz, esz, reg_x(c, e->rm))) NEXT;
++        if (!harmosail_write_pair(c, addr, is64, reg_x(c, e->rd), reg_x(c, e->rm))) NEXT;

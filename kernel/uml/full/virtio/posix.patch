@@ -1,0 +1,124 @@
+--- a/device/vhost_user/vhost_user_message.cpp
++++ b/device/vhost_user/vhost_user_message.cpp
+@@ -27,7 +27,6 @@
+ #include <string>
+ #include <sys/resource.h>
+ #include <sys/socket.h>
+-#include <sys/sysctl.h>
+ 
+ namespace uml::gpu {
+ #if UML_GPU_STOP_WAIT_TESTING
+@@ -374,11 +373,7 @@
+  */
+ [[nodiscard]] std::uint64_t perProcessDescriptorCap() noexcept
+ {
+-    int cap = 0;
+-    std::size_t size = sizeof(cap);
+-    if (::sysctlbyname("kern.maxfilesperproc", &cap, &size, nullptr, 0) != 0)
+-        return 0;
+-    return cap > 0 ? static_cast<std::uint64_t>(cap) : 0;
++    return 0; // Linux reports the process limits through getrlimit.
+ }
+ 
+ } // namespace
+--- a/device/vhost_user/vhost_user_server.cpp
++++ b/device/vhost_user/vhost_user_server.cpp
+@@ -3,7 +3,6 @@
+ #include "vhost_user_server.hpp"
+ 
+ #include "memory/shared_backing.hpp"
+-#include "platform/apple/autorelease_scope.hpp"
+ #include "platform/descriptor.hpp"
+ #include "platform/guest_timer_mask.hpp"
+ 
+@@ -430,10 +429,10 @@
+     const std::uint8_t* address,
+     std::memory_order order)
+ {
+-    static_assert(std::atomic_ref<std::uint16_t>::is_always_lock_free);
++    static_assert(__atomic_always_lock_free(sizeof(std::uint16_t), nullptr));
+     auto* value = reinterpret_cast<std::uint16_t*>(
+         const_cast<std::uint8_t*>(address));
+-    return std::atomic_ref<std::uint16_t>(*value).load(order);
++    return __atomic_load_n(value, static_cast<int>(order));
+ }
+ 
+ void storeSharedRingValue(
+@@ -441,9 +440,9 @@
+     std::uint16_t value,
+     std::memory_order order)
+ {
+-    static_assert(std::atomic_ref<std::uint16_t>::is_always_lock_free);
++    static_assert(__atomic_always_lock_free(sizeof(std::uint16_t), nullptr));
+     auto* destination = reinterpret_cast<std::uint16_t*>(address);
+-    std::atomic_ref<std::uint16_t>(*destination).store(value, order);
++    __atomic_store_n(destination, value, static_cast<int>(order));
+ }
+ 
+ template<typename Value>
+@@ -743,7 +742,7 @@
+                         region.userAddress + region.size;
+                 return guestOverlap || userOverlap;
+             };
+-            if (std::ranges::any_of(replacements, overlaps))
++            if (std::any_of(replacements.begin(), replacements.end(), overlaps))
+                 throw std::runtime_error("overlapping guest-memory regions");
+             const int descriptor = message.descriptors[index].get();
+             struct stat descriptorStatus {};
+@@ -2312,7 +2311,6 @@
+              * drain that for it, so bound a pool to the work of one pass;
+              * otherwise the objects live as long as the connection and the
+              * process grows by gigabytes within a minute of a GL workload. */
+-            const uml::platform::apple::AutoreleaseScope autoreleaseScope;
+ 
+             // Requests read while a backend reply was outstanding come
+             // before anything still unread on the socket.
+@@ -2570,7 +2568,11 @@
+ 
+ void InProcessVhostUserService::run() noexcept
+ {
+-    (void)::pthread_setname_np(threadName_.c_str());
++    (void)::pthread_setname_np(pthread_self(), threadName_.c_str());
++    sigset_t blocked;
++    sigemptyset(&blocked);
++    sigaddset(&blocked, SIGPIPE);
++    (void)pthread_sigmask(SIG_BLOCK, &blocked, nullptr);
+     try {
+         const auto server = makeServer_();
+         if (sharedMemoryRegions_)
+--- a/platform/descriptor.hpp
++++ b/platform/descriptor.hpp
+@@ -81,8 +81,7 @@
+         (!flags.closeOnExec ||
+          ::fcntl(descriptor, F_SETFD, descriptorFlags | FD_CLOEXEC) == 0) &&
+         (!flags.nonblocking ||
+-         ::fcntl(descriptor, F_SETFL, statusFlags | O_NONBLOCK) == 0) &&
+-        (!flags.noSigpipe || ::fcntl(descriptor, F_SETNOSIGPIPE, 1) == 0);
++         ::fcntl(descriptor, F_SETFL, statusFlags | O_NONBLOCK) == 0);
+ }
+ 
+ /* configureDescriptor(), throwing "configuring <what> failed: <error>". */
+@@ -146,7 +145,7 @@
+     {
+         constexpr std::uint8_t ready = 1;
+         for (;;) {
+-            if (::send(write_.get(), &ready, sizeof(ready), MSG_DONTWAIT) >= 0)
++            if (::send(write_.get(), &ready, sizeof(ready), MSG_DONTWAIT | MSG_NOSIGNAL) >= 0)
+                 return true;
+             if (errno != EINTR)
+                 return errno == EAGAIN || errno == EWOULDBLOCK;
+--- a/device/gpu/scanout_framebuffer.hpp
++++ b/device/gpu/scanout_framebuffer.hpp
+@@ -11 +11 @@
+-#include <os/lock.h>
++#include <mutex>
+@@ -22,8 +22 @@
+-class FramebufferMutex final {
+-public:
+-    void lock() noexcept { os_unfair_lock_lock(&lock_); }
+-    void unlock() noexcept { os_unfair_lock_unlock(&lock_); }
+-
+-private:
+-    os_unfair_lock lock_ = OS_UNFAIR_LOCK_INIT;
+-};
++using FramebufferMutex = std::mutex;

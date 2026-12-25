@@ -1,0 +1,18 @@
+--- a/execute.c
++++ b/execute.c
+@@ -300,0 +301,6 @@
++/* Share a translation only until Linux regains control. */
++static _Thread_local struct el0_dispatch *block_dispatch;
++static void *block_page(unsigned long address, int access)
++{
++    return harmosail_el0_page(block_dispatch, address, access);
++}
+@@ -360,0 +367,2 @@
++        struct el0_dispatch *previous_dispatch = block_dispatch;
++        block_dispatch = &d;
+@@ -369,2 +377,3 @@
+-            harmosail_run_blocks_stamped(regs, f, tls, harmosail_user_page, generation, harmosail_code_stamp) :
+-            harmosail_run_blocks(regs, f, tls, harmosail_user_page);
++            harmosail_run_blocks_stamped(regs, f, tls, block_page, generation, harmosail_code_stamp) :
++            harmosail_run_blocks(regs, f, tls, block_page);
++        block_dispatch = previous_dispatch;

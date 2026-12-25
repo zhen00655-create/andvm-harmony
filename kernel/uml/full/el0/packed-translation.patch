@@ -1,0 +1,30 @@
+--- a/execute.c
++++ b/execute.c
+@@ -38,2 +38,2 @@
+-	u64 epoch;
+-	u64 guest_base;
++	/* The aligned VA and the 12-bit, nonzero entry epoch share no bits. */
++	u64 tag;
+@@ -90 +90 @@
+-	if (entry->epoch == d->epoch && entry->guest_base == (va & ~4095ULL))
++	if (entry->tag == ((va & ~4095ULL) | d->epoch))
+@@ -104,2 +104 @@
+-		entry->epoch = d->epoch;
+-		entry->guest_base = va & ~4095ULL;
++		entry->tag = (va & ~4095ULL) | d->epoch;
+@@ -146,2 +145,2 @@
+-	u64 offset = va - entry->guest_base;
+-	if (__builtin_expect(offset <= 4096 - size && entry->epoch == d->epoch, 1)) {
++	u64 offset = va & 4095;
++	if (__builtin_expect(offset <= 4096 - size && entry->tag == ((va & ~4095ULL) | d->epoch), 1)) {
+@@ -173,2 +172,2 @@
+-	u64 offset = va - entry->guest_base;
+-	return entry->epoch == d->epoch && offset <= 4096 - bytes ? entry->host_page + offset : NULL;
++	u64 offset = va & 4095;
++	return entry->tag == ((va & ~4095ULL) | d->epoch) && offset <= 4096 - bytes ? entry->host_page + offset : NULL;
+@@ -339 +338 @@
+-	if (__builtin_expect(++d.cache->epoch == 0, 0)) {
++	if (__builtin_expect(++d.cache->epoch == 4096, 0)) {
+@@ -341 +340 @@
+-		++d.cache->epoch;
++		d.cache->epoch = 1;

@@ -1,0 +1,79 @@
+name: ARM64 Debian AOT differential
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/aot-differential.yml'
+      - 'kernel/uml/full/el0/**'
+      - 'kernel/uml/full/aot/**'
+      - 'kernel/uml/full/blocks/**'
+      - 'scripts/prepare-kernarium-blocks.py'
+      - 'scripts/build-kernarium-blocks.sh'
+      - 'tests/uml/full/block-entry.cpp'
+      - 'kernel/uml/full/port/code_stamp.*'
+      - 'tests/uml/full/code-stamp.c'
+      - 'tests/uml/full/el0-sequence.c'
+      - 'tests/uml/full/aot-mixed.*'
+      - 'tests/uml/full/load-chain-*'
+      - 'tests/uml/full/aot-peer.S'
+      - 'scripts/prepare-uml-el0.sh'
+      - 'scripts/ci-aot-mixed.sh'
+      - 'scripts/build-debian-aot.py'
+permissions:
+  contents: read
+# A newer push validates the current source tree. A requested manual run
+# retains its own result even if the branch moves during measurement.
+concurrency:
+  group: aot-differential-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+jobs:
+  differential:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      matrix:
+        engine: [default, baseline]
+    env:
+      RECIPIENT: ${{ vars.HARMOSAIL_BUILD_RECIPIENT }}
+      HARMOSAIL_DECODER_EXPERIMENT: ${{ matrix.engine }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: imxieyi/Kernarium
+          ref: 9bda5e83127a1d56970eabe15f68be02083cfc22
+          path: upstream
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: sylirre/arm64emu-user
+          ref: 90fe88ca71794d29eecddc4b8925d68b79a2c342
+          path: el0-source
+          persist-credentials: false
+      - run: |
+          mkdir -m700 "$RUNNER_TEMP/private"
+          bash scripts/ci-apt-update.sh >"$RUNNER_TEMP/private/dependencies.log" 2>&1
+          sudo apt-get install -y clang lld libssl-dev >>"$RUNNER_TEMP/private/dependencies.log" 2>&1
+      - name: Check immutable frame lifetimes and writable aliases
+        run: |
+          cc -O2 -pthread -Ikernel/uml/full/port tests/uml/full/code-stamp.c kernel/uml/full/port/code_stamp.c -o "$RUNNER_TEMP/check-stamps"
+          "$RUNNER_TEMP/check-stamps"
+      - run: |
+          bash scripts/ci-aot-mixed.sh >"$RUNNER_TEMP/private/differential.log" 2>&1
+
+      - name: Encrypt detailed correctness records
+        if: ${{ always() && env.RECIPIENT != '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/private"
+          printf '%s' "$RECIPIENT" | base64 -d | openssl x509 -inform DER -out "$RUNNER_TEMP/recipient.pem"
+          tar -C "$RUNNER_TEMP" -czf - private | openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -out "$RUNNER_TEMP/differential.cms" "$RUNNER_TEMP/recipient.pem"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() && env.RECIPIENT != '' }}
+        with:
+          name: arm64-correctness-${{ matrix.engine }}-sealed
+          path: ${{ runner.temp }}/differential.cms
+          retention-days: 1

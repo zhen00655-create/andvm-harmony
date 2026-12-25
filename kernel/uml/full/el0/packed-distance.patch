@@ -1,0 +1,39 @@
+--- a/execute.c
++++ b/execute.c
+@@ -38 +38 @@
+-	/* The aligned VA and the 12-bit, nonzero entry epoch share no bits. */
++	/* The lower 48-bit page and upper, nonzero entry epoch share no bits. */
+@@ -86,0 +87,9 @@
++/* One bounded distance validates the mapping, epoch and page end. Higher
++ * VAs still take the full permission walk. They cannot impersonate an epoch. */
++static inline u64 cache_distance(const struct el0_dispatch *d, u64 va,
++                                 const struct page_translation *entry)
++{
++    if (va >> 48) return UINT64_MAX;
++    return (va | d->epoch) - entry->tag;
++}
++
+@@ -90,2 +99,2 @@
+-	if (entry->tag == ((va & ~4095ULL) | d->epoch))
+-		return entry->host_page + (va & 4095);
++	u64 distance = cache_distance(d, va, entry);
++	if (distance < 4096) return entry->host_page + distance;
+@@ -102 +111 @@
+-	if (address) {
++	if (address && !(va >> 48)) {
+@@ -145,2 +154,2 @@
+-	u64 offset = va & 4095;
+-	if (__builtin_expect(offset <= 4096 - size && entry->tag == ((va & ~4095ULL) | d->epoch), 1)) {
++	u64 offset = cache_distance(d, va, entry);
++	if (__builtin_expect(offset <= 4096 - size, 1)) {
+@@ -172,2 +181,2 @@
+-	u64 offset = va & 4095;
+-	return entry->tag == ((va & ~4095ULL) | d->epoch) && offset <= 4096 - bytes ? entry->host_page + offset : NULL;
++	u64 offset = cache_distance(d, va, entry);
++	return offset <= 4096 - bytes ? entry->host_page + offset : NULL;
+@@ -338 +347 @@
+-	if (__builtin_expect(++d.cache->epoch == 4096, 0)) {
++	if (__builtin_expect(++d.cache->epoch == 65536, 0)) {
+@@ -342 +351 @@
+-	d.epoch = d.cache->epoch;
++	d.epoch = d.cache->epoch << 48;

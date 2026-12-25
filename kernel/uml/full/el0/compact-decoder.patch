@@ -1,0 +1,18 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -800,3 +800,3 @@
+-    /* One word always decodes to the same operands regardless of address.
+-     * Only a label from the signed opcode table can supply the offset.
+-     * A zero-initialized entry decodes UDF #0 to the generic handler. */
++    /* A compact cache entry contains operands and a checked dense opcode.
++     * UDF #0 defaults to PD_GENERIC in both zero-initialized tables. */
++    _Static_assert(sizeof(PDEnt) == 16, "compact decode entry");
+@@ -809 +808,0 @@
+-                shared->target_offset = (const char *)pd_tab[shared->op] - (const char *)&&L_GENERIC; \
+@@ -813 +812 @@
+-        goto *((const char *)&&L_GENERIC + e->target_offset); \
++        goto *pd_tab[e->op]; \
+--- a/predecode.h
++++ b/predecode.h
+@@ -40 +39,0 @@
+-    ptrdiff_t target_offset; /* relative to the signed generic handler */

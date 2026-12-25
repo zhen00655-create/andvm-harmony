@@ -1,0 +1,99 @@
+--- a/device/video/virtio_video_encoder_device.cpp
++++ b/device/video/virtio_video_encoder_device.cpp
+@@ -10,7 +10,7 @@
+ #include "vhost_user_protocol.hpp"
+ #include "wake_event.hpp"
+ 
+-#include <sys/event.h>
++#include <sys/epoll.h>
+ 
+ #include <algorithm>
+ #include <array>
+@@ -335,6 +335,7 @@
+     ActivityLog log;
+     std::vector<VideoEncodeCapability> capabilities;
+     EncoderControls controls;
++    using EncoderFactory = VirtioVideoEncoderDevice::EncoderFactory;
+     EncoderFactory factory;
+     GuestMapper mapper;
+     std::shared_ptr<const uml::virtio::SharedMemoryRegions> regions;
+@@ -344,16 +345,18 @@
+     std::deque<virtio_video_event> events;
+     std::deque<VhostUserQueueCompletion> completions;
+     uml::gpu::UniqueDescriptor queue;
++    uml::gpu::UniqueDescriptor wake;
+     std::size_t streamLimit {maximumStreams};
+-
+-    using EncoderFactory = VirtioVideoEncoderDevice::EncoderFactory;
+ 
+     Implementation(std::vector<VideoEncodeCapability> caps, EncoderFactory make)
+         : capabilities(std::move(caps)), controls(capabilities), factory(std::move(make)),
+-          queue(::kqueue())
++          queue(::epoll_create1(EPOLL_CLOEXEC)), wake(makeWake())
+     {
+         if (queue.get() < 0) throw std::runtime_error("Virtio video encoder event queue failed");
+-        registerWake(queue.get());
++        epoll_event event {};
++        event.events = EPOLLIN;
++        if (wake.get() < 0 || ::epoll_ctl(queue.get(), EPOLL_CTL_ADD, wake.get(), &event) < 0)
++            throw std::runtime_error("registering the video encoder wake event failed");
+         for (const auto& capability : capabilities) {
+             if (capability.concurrentSessions != 0)
+                 streamLimit = std::min<std::size_t>(streamLimit, capability.concurrentSessions);
+@@ -405,7 +408,7 @@
+          * one adds nothing the guest has not been told. */
+         if (events.size() >= 64) return;
+         events.push_back({type, stream});
+-        signalWake(queue.get());
++        signalWake(wake.get());
+     }
+ 
+     std::vector<std::uint8_t> queued(std::uint32_t stream, std::uint64_t timestamp, std::uint32_t flags,
+@@ -498,14 +501,14 @@
+         stream.layout = std::move(*laid);
+     }
+ 
+-    /* Output of the stream's encoder wakes the device through the kqueue,
+-     * whose registration ends with the encoder's descriptor. */
++    /* Stream ids are nonzero. The zero entry belongs to the device wake event.
++     * epoll drops each registration when the encoder closes its descriptor. */
+     void watch(std::uint32_t id, Stream& stream)
+     {
+-        struct kevent change {};
+-        EV_SET(&change, static_cast<std::uintptr_t>(stream.encoder->readinessDescriptor()), EVFILT_READ,
+-               EV_ADD | EV_ENABLE | EV_CLEAR, 0, 0, reinterpret_cast<void*>(static_cast<std::uintptr_t>(id)));
+-        if (::kevent(queue.get(), &change, 1, nullptr, 0, nullptr) < 0)
++        epoll_event event {};
++        event.events = EPOLLIN | EPOLLET;
++        event.data.u32 = id;
++        if (::epoll_ctl(queue.get(), EPOLL_CTL_ADD, stream.encoder->readinessDescriptor(), &event) < 0)
+             throw std::runtime_error("watching the video encoder failed");
+     }
+     /* The stream's session is configured from its settled state at its first
+@@ -1127,18 +1130,20 @@
+ 
+     void drainEvents()
+     {
+-        std::array<struct kevent, 8> ready {};
+-        const timespec none {};
++        std::array<epoll_event, 8> ready {};
+         for (;;) {
+             int count;
+             do {
+-                count = ::kevent(queue.get(), nullptr, 0, ready.data(), int(ready.size()), &none);
++                count = ::epoll_wait(queue.get(), ready.data(), int(ready.size()), 0);
+             } while (count < 0 && errno == EINTR);
+             if (count < 0) throw std::runtime_error("draining the video encoder events failed");
+             for (int index = 0; index < count; ++index) {
+-                // The wake-up needs nothing here: the transport runs the queues next.
+-                if (ready[std::size_t(index)].filter == EVFILT_USER) continue;
+-                const auto found = streams.find(static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(ready[std::size_t(index)].udata)));
++                const auto id = ready[std::size_t(index)].data.u32;
++                if (!id) {
++                    drainWake(wake.get());
++                    continue;
++                }
++                const auto found = streams.find(id);
+                 if (found != streams.end()) serve(found->first, found->second);
+             }
+             if (count < int(ready.size())) return;

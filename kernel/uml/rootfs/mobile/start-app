@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+import os,sys,time
+from pathlib import Path
+apps={'desktop':[], 'files':['thunar',str(Path.home())],'editor':['mousepad'],'console':['foot']}
+if len(sys.argv)!=2 or sys.argv[1] not in apps:raise SystemExit(2)
+runtime=Path('/run/user')/str(os.getuid())
+for _ in range(180):
+    if (runtime/'harmosail-wayland').is_socket():break
+    time.sleep(1)
+else:raise SystemExit('Wayland compositor did not become ready')
+if sys.argv[1]=='desktop':raise SystemExit(0)
+os.environ.update(XDG_RUNTIME_DIR=str(runtime),WAYLAND_DISPLAY='harmosail-wayland',XDG_SESSION_TYPE='wayland',GDK_BACKEND='wayland',QT_QPA_PLATFORM='wayland')
+os.execvp(apps[sys.argv[1]][0],apps[sys.argv[1]])

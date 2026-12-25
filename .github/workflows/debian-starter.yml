@@ -1,0 +1,56 @@
+name: Build Debian ARM64 root disk
+on:
+  workflow_dispatch:
+    inputs:
+      recipient_certificate:
+        description: Optional base64 DER RSA certificate overriding HARMOSAIL_BUILD_RECIPIENT
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  disk:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      RECIPIENT: ${{ inputs.recipient_certificate || vars.HARMOSAIL_BUILD_RECIPIENT }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: imxieyi/Kernarium
+          ref: 9bda5e83127a1d56970eabe15f68be02083cfc22
+          path: upstream
+          persist-credentials: false
+      - name: Install image tools
+        run: |
+          mkdir -m700 "$RUNNER_TEMP/private"
+          bash scripts/ci-apt-update.sh >"$RUNNER_TEMP/private/dependencies.log" 2>&1
+          sudo apt-get install -y debootstrap debian-archive-keyring e2fsprogs gdisk cpio zstd >>"$RUNNER_TEMP/private/dependencies.log" 2>&1
+      - name: Build and verify a clean Debian desktop disk
+        run: bash scripts/ci-debian-starter.sh >"$RUNNER_TEMP/private/disk.log" 2>&1
+      - name: Encrypt disk and detailed build records
+        if: ${{ always() && env.RECIPIENT != '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/private"
+          printf '%s' "$RECIPIENT" | base64 -d | openssl x509 -inform DER -out "$RUNNER_TEMP/recipient.pem"
+          tar -C "$RUNNER_TEMP" -czf - private | openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -out "$RUNNER_TEMP/disk-records.cms" "$RUNNER_TEMP/recipient.pem"
+          if test -f "$RUNNER_TEMP/starter/SHA256SUMS"; then
+            tar -C "$RUNNER_TEMP/starter" -cf - . | openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -out "$RUNNER_TEMP/starter.cms" "$RUNNER_TEMP/recipient.pem"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() && env.RECIPIENT != '' }}
+        with:
+          name: harmosail-disk-records-sealed
+          path: ${{ runner.temp }}/disk-records.cms
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ success() && env.RECIPIENT != '' }}
+        with:
+          name: harmosail-starter-sealed
+          path: ${{ runner.temp }}/starter.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error

@@ -1,0 +1,28 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -19 +19 @@
+-static inline bool fetch(CPU *cpu, FetchCache *cache, u64 pc, u32 *word)
++static inline bool fetch(CPU *cpu, FetchCache *cache, FetchCache *previous, u64 pc, u32 *word)
+@@ -25 +25,12 @@
+-    return harmosail_fetch_slow(cpu, cache, pc, word);
++    // Both views live only within pd_run. Always read the live instruction
++    // word, including after a store or a return to a previously visited page.
++    FetchCache old = *cache;
++    if (previous->host && IFETCH_KEY(pc) == previous->page) {
++        *cache = *previous;
++        *previous = old;
++        __builtin_memcpy(word, cache->host + (pc & 4095), sizeof(*word));
++        return true;
++    }
++    if (!harmosail_fetch_slow(cpu, cache, pc, word)) return false;
++    *previous = old;
++    return true;
+@@ -571 +582 @@
+-    FetchCache code = {0};
++    FetchCache code = {0}, previous_code = {0};
+@@ -840 +851 @@
+-            if (UNLIKELY(!fetch(c, &code, current, &insn))) goto leave; \
++            if (UNLIKELY(!fetch(c, &code, &previous_code, current, &insn))) goto leave; \
+@@ -853 +864 @@
+-    if (UNLIKELY(!fetch(c, &code, pc, &insn))) goto leave;
++    if (UNLIKELY(!fetch(c, &code, &previous_code, pc, &insn))) goto leave;

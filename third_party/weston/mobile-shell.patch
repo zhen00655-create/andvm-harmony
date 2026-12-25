@@ -1,0 +1,350 @@
+--- a/protocol/weston-desktop-shell.xml
++++ b/protocol/weston-desktop-shell.xml
+@@ -1,6 +1,6 @@
+ <protocol name="weston_desktop">
+ 
+-  <interface name="weston_desktop_shell" version="1">
++  <interface name="harmosail_desktop_shell" version="2">
+     <description summary="create desktop widgets and helpers">
+       Traditional user interfaces can rely on this interface to define the
+       foundations of typical desktops. Currently it's possible to set up
+@@ -114,6 +114,14 @@
+       <arg name="position" type="uint"/>
+     </request>
+ 
++    <request name="show_home"/>
++    <request name="list_windows"/>
++    <request name="activate_window"><arg name="id" type="uint"/></request>
++    <request name="close_window"><arg name="id" type="uint"/></request>
++    <event name="window"><arg name="id" type="uint"/><arg name="title" type="string"/><arg name="app_id" type="string"/></event>
++    <event name="windows_done"/>
++    <request name="set_window_mode" since="2"><arg name="id" type="uint"/><arg name="maximized" type="uint"/></request>
++    <event name="window_state" since="2"><arg name="id" type="uint"/><arg name="maximized" type="uint"/></event>
+   </interface>
+ 
+   <interface name="weston_screensaver" version="1">
+--- a/desktop-shell/shell.c
++++ b/desktop-shell/shell.c
+@@ -97,6 +97,7 @@
+  */
+ 
+ struct shell_surface {
++	uint32_t harmosail_id;
+ 	struct wl_signal destroy_signal;
+ 
+ 	struct weston_desktop_surface *desktop_surface;
+@@ -345,7 +346,7 @@
+ 		 const struct weston_pointer_grab_interface *interface,
+ 		 struct shell_surface *shsurf,
+ 		 struct weston_pointer *pointer,
+-		 enum weston_desktop_shell_cursor cursor)
++		 enum harmosail_desktop_shell_cursor cursor)
+ {
+ 	struct desktop_shell *shell = shsurf->shell;
+ 
+@@ -360,7 +361,7 @@
+ 	shsurf->grabbed = 1;
+ 	weston_pointer_start_grab(pointer, &grab->grab);
+ 	if (shell->child.desktop_shell) {
+-		weston_desktop_shell_send_grab_cursor(shell->child.desktop_shell,
++		harmosail_desktop_shell_send_grab_cursor(shell->child.desktop_shell,
+ 					       cursor);
+ 		weston_pointer_set_focus(pointer,
+ 					 get_default_view(shell->grab_surface));
+@@ -396,16 +397,16 @@
+ 	}
+ 
+ 	switch (shell->panel_position) {
+-	case WESTON_DESKTOP_SHELL_PANEL_POSITION_TOP:
++	case HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_TOP:
+ 		area->y += sh_output->panel_surface->height;
+ 		FALLTHROUGH;
+-	case WESTON_DESKTOP_SHELL_PANEL_POSITION_BOTTOM:
++	case HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_BOTTOM:
+ 		area->height -= sh_output->panel_surface->height;
+ 		break;
+-	case WESTON_DESKTOP_SHELL_PANEL_POSITION_LEFT:
++	case HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_LEFT:
+ 		area->x += sh_output->panel_surface->width;
+ 		FALLTHROUGH;
+-	case WESTON_DESKTOP_SHELL_PANEL_POSITION_RIGHT:
++	case HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_RIGHT:
+ 		area->width -= sh_output->panel_surface->width;
+ 		break;
+ 	default:
+@@ -1060,7 +1061,7 @@
+ 	c = weston_coord_global_add(pointer->pos, move->delta);
+ 
+ 	if (shsurf->shell->panel_position ==
+-	    WESTON_DESKTOP_SHELL_PANEL_POSITION_TOP) {
++	    HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_TOP) {
+ 		get_output_work_area(shsurf->shell, surface->output, &area);
+ 		geometry =
+ 			weston_desktop_surface_get_geometry(shsurf->desktop_surface);
+@@ -1157,7 +1158,7 @@
+ 					       WESTON_TOP_LEVEL_TILED_ORIENTATION_NONE);
+ 	shsurf->orientation = WESTON_TOP_LEVEL_TILED_ORIENTATION_NONE;
+ 	shell_grab_start(&move->base, &move_grab_interface, shsurf,
+-			 pointer, WESTON_DESKTOP_SHELL_CURSOR_MOVE);
++			 pointer, HARMOSAIL_DESKTOP_SHELL_CURSOR_MOVE);
+ 
+ 	return 0;
+ }
+@@ -2102,6 +2103,8 @@
+ 
+ 	weston_surface_set_label_func(surface, weston_shell_utils_surface_get_label);
+ 
++	static uint32_t next_harmosail_id;
++	shsurf->harmosail_id = ++next_harmosail_id;
+ 	shsurf->shell = (struct desktop_shell *) shell;
+ 	shsurf->unresponsive = 0;
+ 	shsurf->saved_position_valid = false;
+@@ -2296,6 +2299,8 @@
+ 	}
+ }
+ 
++static void set_maximized(struct shell_surface *shsurf, bool maximized);
++
+ static void
+ desktop_surface_committed(struct weston_desktop_surface *desktop_surface,
+ 			  struct weston_coord_surface buf_offset, void *data)
+@@ -2330,6 +2335,8 @@
+ 
+ 	if (!weston_surface_is_mapped(surface)) {
+ 		map(shell, shsurf);
++		if (!weston_desktop_surface_get_parent(desktop_surface) && !shsurf->state.fullscreen)
++			set_maximized(shsurf, true);
+ 		/* as we need to survive the weston_surface destruction we'll
+ 		 * need to take another reference */
+ 		if (shsurf->shell->win_close_animation_type == ANIMATION_FADE) {
+@@ -2629,7 +2636,7 @@
+ 		return;
+ 
+ 	shell_grab_start(grab, &busy_cursor_grab_interface, shsurf, pointer,
+-			 WESTON_DESKTOP_SHELL_CURSOR_BUSY);
++			 HARMOSAIL_DESKTOP_SHELL_CURSOR_BUSY);
+ 	/* Mark the shsurf as ungrabbed so that button binding is able
+ 	 * to move it. */
+ 	shsurf->grabbed = 0;
+@@ -2841,7 +2848,7 @@
+ 	surface->committed_private = sh_output;
+ 	weston_surface_set_label_func(surface, background_get_label);
+ 
+-	weston_desktop_shell_send_configure(resource, 0,
++	harmosail_desktop_shell_send_configure(resource, 0,
+ 					    surface_resource,
+ 					    surface->output->width,
+ 					    surface->output->height);
+@@ -2874,15 +2881,15 @@
+ 		return;
+ 
+ 	switch (shell->panel_position) {
+-	case WESTON_DESKTOP_SHELL_PANEL_POSITION_TOP:
+-	case WESTON_DESKTOP_SHELL_PANEL_POSITION_LEFT:
++	case HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_TOP:
++	case HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_LEFT:
+ 		sh_output->panel_offset.c = weston_coord(0, 0);
+ 		break;
+-	case WESTON_DESKTOP_SHELL_PANEL_POSITION_BOTTOM:
++	case HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_BOTTOM:
+ 		sh_output->panel_offset.c =
+ 			weston_coord(0, output->height - es->height);
+ 		break;
+-	case WESTON_DESKTOP_SHELL_PANEL_POSITION_RIGHT:
++	case HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_RIGHT:
+ 		sh_output->panel_offset.c =
+ 			weston_coord(output->width - es->width, 0);
+ 		break;
+@@ -2953,7 +2960,7 @@
+ 	surface->committed_private = sh_output;
+ 	weston_surface_set_label_func(surface, panel_get_label);
+ 
+-	weston_desktop_shell_send_configure(resource, 0,
++	harmosail_desktop_shell_send_configure(resource, 0,
+ 					    surface_resource,
+ 					    surface->output->width,
+ 					    surface->output->height);
+@@ -3096,12 +3103,12 @@
+ {
+ 	struct desktop_shell *shell = wl_resource_get_user_data(resource);
+ 
+-	if (position != WESTON_DESKTOP_SHELL_PANEL_POSITION_TOP &&
+-	    position != WESTON_DESKTOP_SHELL_PANEL_POSITION_BOTTOM &&
+-	    position != WESTON_DESKTOP_SHELL_PANEL_POSITION_LEFT &&
+-	    position != WESTON_DESKTOP_SHELL_PANEL_POSITION_RIGHT) {
++	if (position != HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_TOP &&
++	    position != HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_BOTTOM &&
++	    position != HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_LEFT &&
++	    position != HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_RIGHT) {
+ 		wl_resource_post_error(resource,
+-				       WESTON_DESKTOP_SHELL_ERROR_INVALID_ARGUMENT,
++				       HARMOSAIL_DESKTOP_SHELL_ERROR_INVALID_ARGUMENT,
+ 				       "bad position argument");
+ 		return;
+ 	}
+@@ -3109,14 +3116,86 @@
+ 	shell->panel_position = position;
+ }
+ 
+-static const struct weston_desktop_shell_interface desktop_shell_implementation = {
++/* Private interface: bind_desktop_shell restricts these requests to the
++ * compositor-launched shell client. IDs never expose compositor pointers. */
++static void harmosail_show_home(struct wl_client *client, struct wl_resource *resource)
++{
++    struct desktop_shell *shell = wl_resource_get_user_data(resource);
++    struct shell_surface *item;
++    wl_list_for_each(item, &shell->shsurf_list, link) {
++        struct weston_surface *surface = weston_desktop_surface_get_surface(item->desktop_surface);
++        if (surface->is_mapped && !weston_desktop_surface_get_parent(item->desktop_surface)) set_minimized(surface);
++    }
++}
++static void harmosail_list_windows(struct wl_client *client, struct wl_resource *resource)
++{
++    struct desktop_shell *shell = wl_resource_get_user_data(resource);
++    struct shell_surface *item;
++    wl_list_for_each(item, &shell->shsurf_list, link) {
++        if (weston_desktop_surface_get_parent(item->desktop_surface)) continue;
++        const char *title = weston_desktop_surface_get_title(item->desktop_surface);
++        const char *app = weston_desktop_surface_get_app_id(item->desktop_surface);
++        harmosail_desktop_shell_send_window(resource, item->harmosail_id, title ? title : "", app ? app : "");
++        if (wl_resource_get_version(resource) >= 2)
++            harmosail_desktop_shell_send_window_state(resource, item->harmosail_id, weston_desktop_surface_get_maximized(item->desktop_surface));
++    }
++    harmosail_desktop_shell_send_windows_done(resource);
++}
++static void harmosail_activate_window(struct wl_client *client, struct wl_resource *resource, uint32_t id)
++{
++    struct desktop_shell *shell = wl_resource_get_user_data(resource);
++    struct shell_surface *item;
++    struct weston_seat *seat;
++    wl_list_for_each(item, &shell->shsurf_list, link) {
++        if (item->harmosail_id != id) continue;
++        wl_list_for_each(seat, &shell->compositor->seat_list, link)
++            activate(shell, item->view, seat, WESTON_ACTIVATE_FLAG_CONFIGURE);
++        break;
++    }
++}
++static void harmosail_close_window(struct wl_client *client, struct wl_resource *resource, uint32_t id)
++{
++    struct desktop_shell *shell = wl_resource_get_user_data(resource);
++    struct shell_surface *item;
++    wl_list_for_each(item, &shell->shsurf_list, link) {
++        if (item->harmosail_id == id) { weston_desktop_surface_close(item->desktop_surface); break; }
++    }
++}
++
++static void harmosail_set_window_mode(struct wl_client *client, struct wl_resource *resource, uint32_t id, uint32_t maximized)
++{
++    struct desktop_shell *shell = wl_resource_get_user_data(resource);
++    struct shell_surface *item;
++    wl_list_for_each(item, &shell->shsurf_list, link) {
++        if (item->harmosail_id != id || !item->output) continue;
++        if (weston_desktop_surface_get_fullscreen(item->desktop_surface)) break;
++        set_maximized(item, maximized != 0);
++        if (!maximized) {
++            pixman_rectangle32_t area;
++            get_output_work_area(shell, item->output, &area);
++            int width = area.width * 4 / 5, height = area.height * 4 / 5;
++            item->saved_pos.c = weston_coord(area.x + (area.width-width)/2, area.y + (area.height-height)/2);
++            item->saved_position_valid = true;
++            weston_desktop_surface_set_size(item->desktop_surface, width, height);
++        }
++        harmosail_activate_window(client, resource, id);
++        break;
++    }
++}
++
++static const struct harmosail_desktop_shell_interface desktop_shell_implementation = {
+ 	desktop_shell_set_background,
+ 	desktop_shell_set_panel,
+ 	desktop_shell_set_lock_surface,
+ 	desktop_shell_unlock,
+ 	desktop_shell_set_grab_surface,
+ 	desktop_shell_desktop_ready,
+-	desktop_shell_set_panel_position
++	desktop_shell_set_panel_position,
++	harmosail_show_home,
++	harmosail_list_windows,
++	harmosail_activate_window,
++	harmosail_close_window,
++	harmosail_set_window_mode
+ };
+ 
+ static void
+@@ -3517,7 +3596,7 @@
+ 	}
+ 
+ 	shell_grab_start(&rotate->base, &rotate_grab_interface, shsurf,
+-			 pointer, WESTON_DESKTOP_SHELL_CURSOR_ARROW);
++			 pointer, HARMOSAIL_DESKTOP_SHELL_CURSOR_ARROW);
+ }
+ 
+ static void
+@@ -3801,7 +3880,7 @@
+ 		return;
+ 
+ 	shell_resource = shell->child.desktop_shell;
+-	weston_desktop_shell_send_prepare_lock_surface(shell_resource);
++	harmosail_desktop_shell_send_prepare_lock_surface(shell_resource);
+ 	shell->prepare_event_sent = true;
+ }
+ 
+@@ -4217,8 +4296,8 @@
+ 	struct desktop_shell *shell = data;
+ 	struct wl_resource *resource;
+ 
+-	resource = wl_resource_create(client, &weston_desktop_shell_interface,
+-				      1, id);
++	resource = wl_resource_create(client, &harmosail_desktop_shell_interface,
++				      version, id);
+ 
+ 	if (client == shell->child.client) {
+ 		wl_resource_set_implementation(resource,
+@@ -4570,7 +4649,7 @@
+ 	if (!surface)
+ 		return;
+ 
+-	weston_desktop_shell_send_configure(shell->child.desktop_shell, 0,
++	harmosail_desktop_shell_send_configure(shell->child.desktop_shell, 0,
+ 					surface->resource,
+ 					output->width,
+ 					output->height);
+@@ -4981,14 +5060,25 @@
+ 	if (!shell->desktop)
+ 		return -1;
+ 
++	/* The preferred physical mode can arrive before the shell is launched.
++	 * Apply density before clients bind; do not rely on a later hotplug. */
++	if (getenv("HARMOSAIL_WESTON_RESIZE")) {
++		struct weston_output *output;
++		wl_list_for_each(output, &ec->output_list, link) {
++			if (!output->current_mode) continue;
++			int scale = output->current_mode->width > 1200 || output->current_mode->height > 1200 ? 2 : 1;
++			weston_output_set_scale(output, scale);
++			output->native_scale = scale;
++		}
++	}
+ 	if (wl_global_create(ec->wl_display,
+-			     &weston_desktop_shell_interface, 1,
++			     &harmosail_desktop_shell_interface, 2,
+ 			     shell, bind_desktop_shell) == NULL)
+ 		return -1;
+ 
+ 	weston_compositor_get_time(&shell->child.deathstamp);
+ 
+-	shell->panel_position = WESTON_DESKTOP_SHELL_PANEL_POSITION_TOP;
++	shell->panel_position = HARMOSAIL_DESKTOP_SHELL_PANEL_POSITION_TOP;
+ 
+ 	setup_output_destroy_handler(ec, shell);
+ 
+--- a/desktop-shell/shell.h
++++ b/desktop-shell/shell.h
+@@ -155,7 +155,7 @@
+ 	struct wl_list seat_list;
+ 	struct wl_list shsurf_list;
+ 
+-	enum weston_desktop_shell_panel_position panel_position;
++	enum harmosail_desktop_shell_panel_position panel_position;
+ 
+ 	char *client;
+ 

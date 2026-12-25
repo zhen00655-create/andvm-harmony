@@ -1,0 +1,21 @@
+--- a/core/decode.c
++++ b/core/decode.c
+@@ -654,0 +655 @@
++    int failure_order = A ? __ATOMIC_ACQUIRE : __ATOMIC_RELAXED;
+@@ -660,4 +661,4 @@
+-        case 1: { u8  e = (u8)cmp;  __atomic_compare_exchange_n((u8 *)hp,  &e, (u8)newv,  false, mo, __ATOMIC_RELAXED); old = e; break; }
+-        case 2: { u16 e = (u16)cmp; __atomic_compare_exchange_n((u16 *)hp, &e, (u16)newv, false, mo, __ATOMIC_RELAXED); old = e; break; }
+-        case 4: { u32 e = (u32)cmp; __atomic_compare_exchange_n((u32 *)hp, &e, (u32)newv, false, mo, __ATOMIC_RELAXED); old = e; break; }
+-        default:{ u64 e = cmp;      __atomic_compare_exchange_n((u64 *)hp, &e, newv,      false, mo, __ATOMIC_RELAXED); old = e; break; }
++        case 1: { u8  e = (u8)cmp;  __atomic_compare_exchange_n((u8 *)hp,  &e, (u8)newv,  false, mo, failure_order); old = e; break; }
++        case 2: { u16 e = (u16)cmp; __atomic_compare_exchange_n((u16 *)hp, &e, (u16)newv, false, mo, failure_order); old = e; break; }
++        case 4: { u32 e = (u32)cmp; __atomic_compare_exchange_n((u32 *)hp, &e, (u32)newv, false, mo, failure_order); old = e; break; }
++        default:{ u64 e = cmp;      __atomic_compare_exchange_n((u64 *)hp, &e, newv,      false, mo, failure_order); old = e; break; }
+@@ -679,0 +681 @@
++    int failure_order = A ? __ATOMIC_ACQUIRE : __ATOMIC_RELAXED;
+@@ -684 +686 @@
+-        __atomic_compare_exchange_n((u64 *)hp, &e, newv, false, mo, __ATOMIC_RELAXED);
++        __atomic_compare_exchange_n((u64 *)hp, &e, newv, false, mo, failure_order);
+@@ -695 +697 @@
+-                                    __ATOMIC_RELAXED);
++                                    failure_order);

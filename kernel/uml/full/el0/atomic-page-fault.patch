@@ -1,0 +1,15 @@
+--- a/core/decode.c
++++ b/core/decode.c
+@@ -623,9 +623,8 @@
+     if (va & (bytes - 1)) { atomic_align_fault(c, va, true); return; }
+     void *hp = mem_host_ptr(c, va, bytes, ACC_WRITE);
+     if (!hp) {
+-        /* Distinguish permission vs unmapped for the right siginfo. */
+-        void *rp = mem_host_ptr(c, va, bytes, ACC_READ);
+-        if (rp) atomic_align_fault(c, va, true);  /* mapped RO: perm -> treat as abort */
+-        else atomic_trans_fault(c, va, true);
++        /* Alignment was checked above. Linux must resolve the write,
++         * including a private page still mapped read-only after fork. */
++        atomic_trans_fault(c, va, true);
+         return;
+     }

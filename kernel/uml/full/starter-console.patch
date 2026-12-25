@@ -1,0 +1,13 @@
+--- a/arch/um/drivers/ssl.c
++++ b/arch/um/drivers/ssl.c
+@@ -145,1 +145,10 @@
++/* Kernarium starter gettys open hvc0. Keep the UML serial minor range so
++ * Linux virtual terminals can own tty0 through tty63 in the same guest. */
++static int __init harmosail_hvc_setup(char *unused)
++{
++	driver.device_name = "hvc";
++	strscpy(ssl_cons.name, "hvc", sizeof(ssl_cons.name));
++	return 1;
++}
++__setup("harmosail_hvc=1", harmosail_hvc_setup);
+ static int ssl_init(void)

@@ -1,0 +1,9 @@
+--- a/device/video/virtio_video_device.cpp
++++ b/device/video/virtio_video_device.cpp
+@@ -364,5 +364,4 @@
+-    Implementation() : queue(::kqueue())
++    Implementation() : queue(makeWake())
+     {
+         if (queue.get() < 0) throw std::runtime_error("Virtio video decoder event queue failed");
+-        registerWake(queue.get());
+     }

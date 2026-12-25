@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Reuse Kernarium's embedded-kernel ABI in Linux translation units.
+# Host-facing translation units must be built against the HarmonyOS NDK.
+KBUILD_CPPFLAGS += -DUML_HOST_DARWIN
+KBUILD_CFLAGS += -ffixed-x18
+DEV_NULL_PATH = \"/dev/null\"

@@ -1,0 +1,13 @@
+diff --git a/arch/um/kernel/smp.c b/arch/um/kernel/smp.c
+--- a/arch/um/kernel/smp.c
++++ b/arch/um/kernel/smp.c
+@@ -1,1 +1,2 @@
+ #include <smp.h>
++extern void harmosail_park_stopped_cpu(void) __attribute__((noreturn));
+@@ -89,5 +90,4 @@
+ 	case UML_IPI_STOP:
+ 		set_cpu_online(cpu, false);
+-		while (1)
+-			pause();
++		harmosail_park_stopped_cpu();
+ 		break;

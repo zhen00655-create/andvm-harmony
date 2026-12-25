@@ -1,0 +1,86 @@
+diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
+index e813f64bc981824f44fddcf8f446126df15718fe..7cceb667e1f0409aeac689198f4a5b86d237273a 100644
+--- a/src/venus/vkr_renderer.c
++++ b/src/venus/vkr_renderer.c
+@@ -29,6 +29,7 @@ struct vkr_renderer_state {
+    /* the pool the host charges the guest's device memory to, whose limit is
+     * zero when it sets no bound
+     */
++   void (*memory_observer)(uint32_t, int64_t);
+    struct vkr_renderer_device_memory_pool device_memory_pool;
+ };
+ 
+@@ -131,11 +132,19 @@ vkr_renderer_device_memory_waited(uint32_t ctx_id, bool admitted)
+       pool->waited(pool->data, ctx_id, admitted);
+ }
+ 
++void
++vkr_renderer_set_device_memory_observer(void (*observer)(uint32_t, int64_t))
++{
++   vkr_state.memory_observer = observer;
++}
++
+ void
+ vkr_renderer_device_memory_account(uint32_t ctx_id, int64_t delta)
+ {
+    const struct vkr_renderer_device_memory_pool *pool =
+       &vkr_state.device_memory_pool;
++   if (vkr_state.memory_observer)
++      vkr_state.memory_observer(ctx_id, delta);
+    if (pool->limit && pool->account)
+       pool->account(pool->data, ctx_id, delta);
+ }
+diff --git a/src/venus/vkr_renderer.h b/src/venus/vkr_renderer.h
+index 7d7300fa2a38796a5f9888d5eca3272274ddcc47..a0d8928dcd84498061b1f540d831d693f37710a4 100644
+--- a/src/venus/vkr_renderer.h
++++ b/src/venus/vkr_renderer.h
+@@ -61,6 +61,9 @@ vkr_renderer_device_memory_wait(uint32_t ctx_id, uint64_t size, uint32_t attempt
+ void
+ vkr_renderer_device_memory_waited(uint32_t ctx_id, bool admitted);
+ 
++void
++vkr_renderer_set_device_memory_observer(void (*observer)(uint32_t, int64_t));
++
+ /* The device memory a context's guest holds changed by `delta` bytes. */
+ void
+ vkr_renderer_device_memory_account(uint32_t ctx_id, int64_t delta);
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 8ed1a0c0c0cd25c294f0b1228e498175c528eafc..dcf7ee93df24f53c360797f3b64beb3808e3bf37 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -1774,6 +1774,16 @@ virgl_renderer_set_host_visible_aperture_size(uint64_t size)
+ #endif
+ }
+ 
++void
++virgl_renderer_set_device_memory_observer(void (*observer)(uint32_t, int64_t))
++{
++#ifdef ENABLE_VENUS
++   vkr_renderer_set_device_memory_observer(observer);
++#else
++   (void)observer;
++#endif
++}
++
+ void
+ virgl_renderer_set_device_memory_pool(
+    const struct virgl_renderer_device_memory_pool *pool)
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index 03e816a10736826fcc00756be2d95d32ca56224f..9682bc8a178970a33b629cf08b5c4d18dfda8e34 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -599,6 +599,14 @@ virgl_renderer_release_handle_for_scanout(enum virgl_renderer_native_handle_type
+ VIRGL_EXPORT void
+ virgl_renderer_set_host_visible_aperture_size(uint64_t size);
+ 
++/* Observe successful Venus device allocations and releases without imposing
++ * a heap limit. Register before init and clear after cleanup, once renderer
++ * workers have joined. Imports of external memory are excluded.
++ */
++#define VIRGL_HAS_DEVICE_MEMORY_OBSERVER 1
++VIRGL_EXPORT void
++virgl_renderer_set_device_memory_observer(void (*observer)(uint32_t, int64_t));
++
+ /*
+  * The host's account of the device memory a Venus guest may allocate: a limit
+  * in bytes and the callbacks of the pool every consumer of that memory

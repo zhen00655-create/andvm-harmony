@@ -1,0 +1,9 @@
+{
+  "src": [
+    "pages/Privacy",
+    "pages/AndVmHome",
+    "pages/Index",
+    "pages/UmlBoot",
+    "pages/StartupDisks"
+  ]
+}

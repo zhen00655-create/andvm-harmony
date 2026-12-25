@@ -1,0 +1,6 @@
+--- a/arch/um/drivers/ubd_kern.c
++++ b/arch/um/drivers/ubd_kern.c
+@@ -1781,0 +1782 @@
++#ifndef UML_HOST_DARWIN
+@@ -1837,0 +1839 @@
++#endif

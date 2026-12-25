@@ -1,0 +1,7 @@
+{
+  "name": "entry",
+  "version": "0.1.0",
+  "dependencies": {
+    "libharmosail.so": "file:./src/main/cpp/types/libharmosail"
+  }
+}

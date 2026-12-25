@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(harmosail_console_test LANGUAGES CXX)
+add_library(harmosail SHARED bridge.cpp early-console.o)
+target_link_options(harmosail PRIVATE -Wl,-z,defs -Wl,--exclude-libs,ALL)
+target_link_libraries(harmosail PRIVATE libace_napi.z.so)

@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "AndVM 鸿蒙版"
+    },
+    {
+      "name": "location_reason",
+      "value": "在开启位置共享时，向当前 Linux 系统的定位接收器提供位置"
+    },
+    {
+      "name": "microphone_reason",
+      "value": "开启后，Linux 应用录音时可使用手机麦克风。"
+    }
+  ]
+}

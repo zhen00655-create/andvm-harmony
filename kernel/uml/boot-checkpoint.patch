@@ -1,0 +1,83 @@
+diff --git a/arch/um/include/shared/init.h b/arch/um/include/shared/init.h
+index 1a659e2..06bb07d 100644
+--- a/arch/um/include/shared/init.h
++++ b/arch/um/include/shared/init.h
+@@ -87,7 +87,7 @@ extern struct uml_param __uml_setup_start, __uml_setup_end;
+ 	__non_empty_string(fn ##_setup, str);				\
+ 	__uml_help(fn, help);						\
+ 	static char __uml_setup_str_##fn[] __initdata = str;		\
+-	static struct uml_param __uml_setup_##fn __uml_init_setup = { __uml_setup_str_##fn, fn }
++	static struct uml_param __uml_setup_##fn __used __section(".uml.setup.init." #fn) = { __uml_setup_str_##fn, fn }
+ #else
+ #define __uml_setup(str, fn, help...)					\
+ 
+diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
+index a350b79..d638b74 100644
+--- a/arch/um/kernel/um_arch.c
++++ b/arch/um/kernel/um_arch.c
+@@ -540,6 +540,13 @@ int __init __no_stack_protector linux_main(int argc, char **argv, char **envp)
+ 	if (have_console == 0)
+ 		add_arg(DEFAULT_COMMAND_LINE_CONSOLE);
+ 
++	#ifdef HARMOSAIL_BOOT_CHECKPOINT
++	extern int harmosail_setup_ram(const char *cmdline);
++	int err = harmosail_setup_ram(command_line);
++	if (err)
++		return err;
++	return start_uml();
++#endif
+ 	host_task_size = get_top_address(envp);
+ 	/* reserve a few pages for the stubs */
+ 	stub_start = host_task_size - STUB_SIZE;
+diff --git a/include/linux/init.h b/include/linux/init.h
+index 17c1bc7..f6b2267 100644
+--- a/include/linux/init.h
++++ b/include/linux/init.h
+@@ -42,7 +42,12 @@
+ 
+ /* These are for everybody (although not all archs will actually
+    discard it in modules) */
+-#define __init		__section(".init.text") __cold __latent_entropy	\
++#ifdef HARMOSAIL_BOOT_CHECKPOINT
++#define __harmosail_init_section
++#else
++#define __harmosail_init_section __section(".init.text")
++#endif
++#define __init		__harmosail_init_section __cold __latent_entropy	\
+ 						__no_kstack_erase
+ #define __initdata	__section(".init.data")
+ #define __initconst	__section(".init.rodata")
+diff --git a/init/Makefile b/init/Makefile
+index d6f75d8..fbd4eed 100644
+--- a/init/Makefile
++++ b/init/Makefile
+@@ -3,7 +3,11 @@
+ # Makefile for the linux kernel.
+ #
+ 
++ifeq ($(HARMOSAIL_BOOT_CHECKPOINT),1)
++ccflags-y := -ffunction-sections -fdata-sections
++else
+ ccflags-y := -fno-function-sections -fno-data-sections
++endif
+ 
+ obj-y                          := main.o version.o mounts.o
+ ifneq ($(CONFIG_BLK_DEV_INITRD),y)
+diff --git a/init/main.c b/init/main.c
+index 269b300..6153baf 100644
+--- a/init/main.c
++++ b/init/main.c
+@@ -889,6 +889,13 @@ void start_kernel(void)
+ 	boot_cpu_init();
+ 	page_address_init();
+ 	pr_notice("%s", linux_banner);
++#ifdef HARMOSAIL_BOOT_CHECKPOINT
++	/* This build ends at the first log, before architecture paging setup. */
++	{
++		extern void __noreturn harmosail_finish_boot(void);
++		harmosail_finish_boot();
++	}
++#endif
+ 	setup_arch(&command_line);
+ 	/* Static keys and static calls are needed by LSMs */
+ 	jump_label_init();

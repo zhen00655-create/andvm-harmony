@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="$language">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#151C27">
+<title>$title</title>
+<meta name="description" content="$description">
+<meta property="og:title" content="$title">
+<meta property="og:description" content="$description">
+<meta property="og:type" content="website">
+<meta property="og:url" content="$canonical">
+<meta property="og:image" content="${base}assets/pura-cover-desktop.jpg">
+<link rel="canonical" href="$canonical">
+<link rel="alternate" hreflang="en" href="$en_url">
+<link rel="alternate" hreflang="zh-CN" href="$zh_url">
+<link rel="icon" href="${prefix}assets/logo-black.svg" type="image/svg+xml">
+<link rel="stylesheet" href="${prefix}styles.css">
+<script src="${prefix}app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">$skip</a>
+<header><div class="wrap bar">
+<a class="brand" href="index.html"><img src="${prefix}assets/logo-white.svg" width="36" height="36" alt="">$brand</a>
+<nav aria-label="$navigation">$nav</nav>
+<div class="tools"><a href="$alternate" lang="$otherlang" hreflang="$otherlang">$switch</a><a class="github" href="$repo">GitHub ↗</a></div>
+</div></header>
+<main id="main">$main</main>
+<footer class="wrap"><a class="brand" href="index.html"><img src="${prefix}assets/logo-white.svg" width="28" height="28" alt="">$brand</a>
+<div><a href="$appgallery">$download</a><a href="privacy.html">$privacy</a><a href="$upstream">Kernarium ↗</a><a href="$repo/blob/main/LICENSE">GPL-2.0-only</a><a href="${source}docs/third-party.md">$notices</a><a href="$repo/issues">$issues</a></div></footer>
+</body>
+</html>

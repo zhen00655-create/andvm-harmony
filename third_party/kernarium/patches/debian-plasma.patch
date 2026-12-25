@@ -1,0 +1,23 @@
+--- a/tools/rootfs/starter/build-all.sh
++++ b/tools/rootfs/starter/build-all.sh
+@@ -530,6 +530,9 @@
+ configure_plasma_user()
+ {
+ 	root=$1
++	as_root bash "${HARMOSAIL_CONFIGURE_MOBILE:?missing mobile desktop installer}" "$root"
++	return
++
+ 	# PipeWire and WirePlumber are the session's audio server: pipewire-pulse
+ 	# serves the PulseAudio clients (Plasma and Chromium), pipewire-alsa
+ 	# routes plain ALSA clients through the server rather than around it,
+@@ -684,6 +687,10 @@
+ 	install_debian_base "$root"
+ 	configure_debian_base "$root" debian debian
+ 	configure_plasma_user "$root"
++	as_root bash "$(dirname "$HARMOSAIL_CLI_PACKAGES")/install-node.sh" "$root"
++	as_root bash "${HARMOSAIL_INSTALL_HARNESS:?missing Harness installer}" "$root"
++	as_root install -D -m 0644 "$(dirname "$HARMOSAIL_CLI_PACKAGES")/60-harmosail-console.conf" \
++		"$root/usr/lib/sysctl.d/60-harmosail-console.conf"
+ 	as_root chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' | \
+ 		sort > "$work_dir/debian-plasma.packages.tsv"
+ 	unmount_chroot_proc

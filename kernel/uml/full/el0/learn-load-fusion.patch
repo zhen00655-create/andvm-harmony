@@ -1,0 +1,49 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -1322 +1322,4 @@
+-#define NEXT_LOADED() do { \
++/* A mismatch can only disable an optional fusion at this decode slot.
++ * Each future load and its successors still observe the live guest words.
++ * A changed load refills the slot from the ordinary opcode table. */
++#define NEXT_LOADED(plain) do { \
+@@ -1337,0 +1341 @@
++            if (plain) e->target_offset = (const char *)(plain) - (const char *)&&L_GENERIC; \
+@@ -1351 +1355,7 @@
+-        NEXT_LOADED();
++        NEXT_LOADED(&&L_LDR64U_PLAIN);
++    }
++L_LDR64U_PLAIN:
++    {
++        u64 va = reg_xsp(c, e->rn) + e->imm, v;
++        if (mem_read(c, va, 8, &v)) set_x(c, e->rd, v);
++        NEXT;
+@@ -1357 +1367,7 @@
+-        NEXT_LOADED();
++        NEXT_LOADED(&&L_LDR32U_PLAIN);
++    }
++L_LDR32U_PLAIN:
++    {
++        u64 va = reg_xsp(c, e->rn) + e->imm, v;
++        if (mem_read(c, va, 4, &v)) set_x(c, e->rd, (u32)v);
++        NEXT;
+@@ -1363 +1379,7 @@
+-        NEXT_LOADED();
++        NEXT_LOADED(&&L_LDRB_PLAIN);
++    }
++L_LDRB_PLAIN:
++    {
++        u64 va = reg_xsp(c, e->rn) + e->imm, v;
++        if (mem_read(c, va, 1, &v)) set_x(c, e->rd, v);
++        NEXT;
+@@ -1369 +1391,7 @@
+-        NEXT_LOADED();
++        NEXT_LOADED(&&L_LDRH_PLAIN);
++    }
++L_LDRH_PLAIN:
++    {
++        u64 va = reg_xsp(c, e->rn) + e->imm, v;
++        if (mem_read(c, va, 2, &v)) set_x(c, e->rd, v);
++        NEXT;
+@@ -1497 +1525 @@
+-        if (e->op >= PD_LDR64RO && e->op <= PD_LDRHRO) NEXT_LOADED();
++        if (e->op >= PD_LDR64RO && e->op <= PD_LDRHRO) NEXT_LOADED(NULL);

@@ -1,0 +1,30 @@
+name: Runtime and disk import tests
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: node --experimental-transform-types --test tests/desktop-trackpad.mjs tests/desktop-keyboard.mjs tests/plasma-panel.mjs tests/terminal-line.mjs
+      - run: node --test tests/privacy-policy.mjs
+      - run: python3 scripts/prepare-terminal-agent.py --check
+      - run: python3 tests/terminal-sessions.py
+      - run: python3 tests/ssh-service.py
+      - run: python3 tests/release-app.py
+      - run: python3 scripts/prepare-image.py
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure

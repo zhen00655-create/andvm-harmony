@@ -1,0 +1,24 @@
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -464,5 +464,13 @@
+        * counts them once the driver has made a Metal buffer over them.
+        */
+-      const VkDeviceSize charge = align(alloc_info->allocationSize, getpagesize());
++      /* The guest DRM driver maps complete 16 KiB Virtio aperture units.
++       * Reserve and allocate the complete backing even on 4 KiB hosts. */
++      const VkDeviceSize granule = MAX2((VkDeviceSize)16384,
++         MAX2((VkDeviceSize)getpagesize(), physical_dev->min_imported_host_pointer_alignment));
++      if (!alloc_info->allocationSize || alloc_info->allocationSize > UINT64_MAX - (granule - 1)) {
++         args->ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         return;
++      }
++      const VkDeviceSize charge = (alloc_info->allocationSize + granule - 1) & ~(granule - 1);
+       uint32_t attempt = 0;
+       for (; !vkr_renderer_device_memory_reserve(charge); attempt++) {
+@@ -479,5 +487,5 @@
+ 
+       host_shm = virgl_host_shm_alloc(
+-         alloc_info->allocationSize,
++         charge,
+          physical_dev->min_imported_host_pointer_alignment);
+       if (!host_shm) {

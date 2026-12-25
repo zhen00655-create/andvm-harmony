@@ -1,0 +1,47 @@
+--- a/predecode.h
++++ b/predecode.h
+@@ -32,0 +33 @@
++#define HS_CALL_HANDOFF (UINT64_MAX - 1) /* Not an aligned guest PC. */
+--- a/predecode.c
++++ b/predecode.c
+@@ -17,0 +18,3 @@
++#ifdef HARMOSAIL_KERNARIUM_BLOCKS
++extern bool harmosail_recent_code_call(CPU *, u64);
++#endif
+@@ -902,0 +906,10 @@
++#ifdef HARMOSAIL_KERNARIUM_BLOCKS
++        if (hot_loop && ((current ^ pc) >> 12) && !c->excl_valid &&
++            harmosail_recent_code_call(c, pc)) {
++            // The call has retired. The next regular engine entry must check
++            // the target mapping again, like any other scheduling boundary.
++            *hot_loop = HS_CALL_HANDOFF;
++            --budget;
++            goto leave;
++        }
++#endif
+--- a/execute.c
++++ b/execute.c
+@@ -52,0 +53 @@
++    unsigned long call_generation;
+@@ -306,0 +308,15 @@
++bool harmosail_recent_code_call(CPU *cpu, u64 pc)
++{
++    // Frequency is a scheduling hint. The table contains no host pointers
++    // or authorizations; aliases can only trigger an extra normal dispatch.
++    struct Heat { u64 pc; unsigned hits; };
++    static _Thread_local struct Heat history[256];
++    struct Heat *h = &history[((pc >> 2) ^ (pc >> 12)) & 255];
++    if (h->pc != pc) { h->pc = pc; h->hits = 0; }
++    if (++h->hits != 8) return false;
++    h->hits = 0;
++    struct el0_dispatch *d = dispatch(cpu);
++    u64 page = pc & ~4095ULL;
++    const void *bytes = cached_address(d, page, ACC_EXEC);
++    return bytes && harmosail_code_stamp && harmosail_code_stamp(d->call_generation, page, bytes);
++}
+@@ -337 +353 @@
+-	struct el0_dispatch d = { .regs = regs, .cache = &carrier_pages };
++	struct el0_dispatch d = { .regs = regs, .cache = &carrier_pages, .call_generation = generation };
+@@ -414 +430 @@
+-	if (hot_loop != UINT64_MAX) harmosail_warm_loop(hot_loop, cpu->cur_insn_pc);
++	if (hot_loop != UINT64_MAX && hot_loop != HS_CALL_HANDOFF) harmosail_warm_loop(hot_loop, cpu->cur_insn_pc);

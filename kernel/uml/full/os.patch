@@ -1,0 +1,252 @@
+diff --git a/os-Harmony/file.c b/os-Harmony/file.c
+index ba95a93..61fb98e 100644
+--- a/os-Harmony/file.c
++++ b/os-Harmony/file.c
+@@ -1,3 +1,4 @@
++#include <sys/sysmacros.h>
+ // SPDX-License-Identifier: GPL-2.0
+ 
+ #include <errno.h>
+@@ -8,6 +9,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include "host.h"
+ #include <sys/mman.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+@@ -27,9 +29,9 @@ static void copy_stat(struct uml_stat *destination, const struct stat *source)
+ 	destination->ust_size = source->st_size;
+ 	destination->ust_blksize = source->st_blksize;
+ 	destination->ust_blocks = source->st_blocks;
+-	destination->ust_atime = source->st_atimespec.tv_sec;
+-	destination->ust_mtime = source->st_mtimespec.tv_sec;
+-	destination->ust_ctime = source->st_ctimespec.tv_sec;
++	destination->ust_atime = source->st_atim.tv_sec;
++	destination->ust_mtime = source->st_mtim.tv_sec;
++	destination->ust_ctime = source->st_ctim.tv_sec;
+ }
+ 
+ int os_stat_fd(const int fd, struct uml_stat *buffer)
+@@ -161,7 +163,7 @@ int os_connect_socket(const char *name)
+ 		return fd;
+ 	}
+ 
+-	if (strlcpy(address.sun_path, name, sizeof(address.sun_path)) >=
++	if (harmosail_strlcpy(address.sun_path, name, sizeof(address.sun_path)) >=
+ 	    sizeof(address.sun_path))
+ 		return -ENAMETOOLONG;
+ 	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+@@ -387,7 +389,7 @@ int os_create_unix_socket(const char *path, int length, int close_on_exec)
+ 	(void)length;
+ 	if (fd < 0)
+ 		return -errno;
+-	if (strlcpy(address.sun_path, path, sizeof(address.sun_path)) >=
++	if (harmosail_strlcpy(address.sun_path, path, sizeof(address.sun_path)) >=
+ 	    sizeof(address.sun_path)) {
+ 		close(fd);
+ 		return -ENAMETOOLONG;
+diff --git a/os-Harmony/process.c b/os-Harmony/process.c
+index 725891d..ad95e4c 100644
+--- a/os-Harmony/process.c
++++ b/os-Harmony/process.c
+@@ -88,19 +88,7 @@ int can_drop_memory(void)
+ 
+ void init_new_thread_signals(void)
+ {
+-	/* Signal dispositions are process-wide, so they also cover the
+-	 * emulator's own host threads.  Claim the boot thread before installing
+-	 * them so a synchronous fault can be attributed to its real owner.
+-	 */
+-	darwin_adopt_boot_thread();
+-	set_handler(SIGSEGV);
+-	set_handler(SIGTRAP);
+-	set_handler(SIGFPE);
+-	set_handler(SIGILL);
+-	set_handler(SIGBUS);
+-	set_handler(SIGALRM);
+-	signal(SIGPIPE, SIG_IGN);
+-	signal(SIGWINCH, SIG_IGN);
++	/* Timer and device interrupts are polled on the single vCPU. */
+ }
+ 
+ void os_set_pdeathsig(void)
+@@ -109,5 +97,5 @@ void os_set_pdeathsig(void)
+ 
+ void os_set_thread_name(const char *name)
+ {
+-	(void)pthread_setname_np(name);
++	(void)pthread_setname_np(pthread_self(), name);
+ }
+diff --git a/os-Harmony/skas/process.c b/os-Harmony/skas/process.c
+index 07c0695..406bf1a 100644
+--- a/os-Harmony/skas/process.c
++++ b/os-Harmony/skas/process.c
+@@ -18,6 +18,7 @@
+ #include <sysdep/sme.h>
+ #include "../bridge.h"
+ #include "../internal.h"
++#include "../host.h"
+ 
+ /* The native entrypoint receives the fixed prefix of uml_pt_regs directly.
+  * These checks make an ABI drift fail at the kernel compiler rather than at a
+@@ -276,15 +277,9 @@ void switch_threads(jmp_buf *from_key, jmp_buf *to_key)
+ 
+ int start_idle_thread(void *stack, jmp_buf *switch_buffer)
+ {
+-	if (darwin_start_primary_cpu_carrier(stack, switch_buffer) != 0)
+-		return 0;
+-	/* The launcher thread only supervises shutdown after this point. */
+-	timer_signal_mask(SIG_BLOCK, NULL);
+-	pthread_mutex_lock(&shutdown_lock);
+-	while (__atomic_load_n(&shutdown_mode, __ATOMIC_ACQUIRE) < 0)
+-		pthread_cond_wait(&shutdown_condition, &shutdown_lock);
+-	pthread_mutex_unlock(&shutdown_lock);
+-	return __atomic_load_n(&shutdown_mode, __ATOMIC_ACQUIRE);
++	new_thread(stack, switch_buffer, uml_finishsetup);
++	UML_LONGJMP(switch_buffer, 1);
++	__builtin_unreachable();
+ }
+ 
+ void initial_thread_cb_skas(void (*procedure)(void *), void *argument)
+@@ -299,7 +294,7 @@ static void shutdown_kernel(int reboot)
+ 	pthread_cond_broadcast(&shutdown_condition);
+ 	pthread_mutex_unlock(&shutdown_lock);
+ 	darwin_wake_cpu_threads_for_shutdown();
+-	darwin_exit_cpu_carrier();
++	harmosail_end(reboot);
+ }
+ 
+ void darwin_host_stop_checkpoint(void)
+diff --git a/os-Harmony/umid.c b/os-Harmony/umid.c
+index ed24b37..328eb32 100644
+--- a/os-Harmony/umid.c
++++ b/os-Harmony/umid.c
+@@ -3,6 +3,7 @@
+ #include <errno.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include "host.h"
+ #include <unistd.h>
+ #include <init.h>
+ #include <os.h>
+@@ -32,7 +33,7 @@ int set_umid(char *name)
+ {
+ 	if (name == NULL || name[0] == '\0')
+ 		return -EINVAL;
+-	if (strlcpy(umid, name, sizeof(umid)) >= sizeof(umid))
++	if (harmosail_strlcpy(umid, name, sizeof(umid)) >= sizeof(umid))
+ 		return -ENAMETOOLONG;
+ 	return 0;
+ }
+@@ -53,10 +54,10 @@ int umid_file_name(char *name, char *buffer, int length)
+ 		       prefix, owner, separator, name, needed, length);
+ 		return -ENAMETOOLONG;
+ 	}
+-	used = strlcpy(buffer, prefix, (size_t)length);
+-	used += strlcpy(buffer + used, owner, (size_t)length - used);
+-	used += strlcpy(buffer + used, separator, (size_t)length - used);
+-	strlcpy(buffer + used, name, (size_t)length - used);
++	used = harmosail_strlcpy(buffer, prefix, (size_t)length);
++	used += harmosail_strlcpy(buffer + used, owner, (size_t)length - used);
++	used += harmosail_strlcpy(buffer + used, separator, (size_t)length - used);
++	harmosail_strlcpy(buffer + used, name, (size_t)length - used);
+ 	return 0;
+ }
+ 
+diff --git a/os-Harmony/util.c b/os-Harmony/util.c
+index b5c2d19..430c527 100644
+--- a/os-Harmony/util.c
++++ b/os-Harmony/util.c
+@@ -6,6 +6,7 @@
+ #include <stdarg.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include "host.h"
+ #include <sys/mman.h>
+ #include <sys/random.h>
+ #include <sys/utsname.h>
+@@ -30,11 +31,18 @@ void stack_protections(unsigned long address)
+ int os_host_stack_bounds(unsigned long sp, unsigned long *low,
+ 			 unsigned long *high)
+ {
+-	pthread_t self = pthread_self();
+-	unsigned long top = (unsigned long)pthread_get_stackaddr_np(self);
+-	unsigned long bottom = top - pthread_get_stacksize_np(self);
++	pthread_attr_t attr;
++	void *base;
++	size_t size;
+ 	stack_t signal_stack;
+-
++	if (pthread_getattr_np(pthread_self(), &attr))
++		return -1;
++	int error = pthread_attr_getstack(&attr, &base, &size);
++	pthread_attr_destroy(&attr);
++	if (error)
++		return -1;
++	unsigned long bottom = (unsigned long)base;
++	unsigned long top = bottom + size;
+ 	if (sp < bottom || sp >= top) {
+ 		if (sigaltstack(NULL, &signal_stack) < 0 ||
+ 		    (signal_stack.ss_flags & SS_DISABLE))
+@@ -86,11 +94,11 @@ void setup_hostinfo(char *buffer, int length)
+ 		buffer[0] = '\0';
+ 		return;
+ 	}
+-	used = strlcpy(buffer, host.sysname, (size_t)length);
++	used = harmosail_strlcpy(buffer, host.sysname, (size_t)length);
+ 	if (used < length - 1)
+-		used += strlcpy(buffer + used, " ", (size_t)(length - used));
++		used += harmosail_strlcpy(buffer + used, " ", (size_t)(length - used));
+ 	if (used < length - 1)
+-		strlcpy(buffer + used, host.release, (size_t)(length - used));
++		harmosail_strlcpy(buffer + used, host.release, (size_t)(length - used));
+ }
+ 
+ ssize_t os_getrandom(void *buffer, size_t length, unsigned int flags)
+@@ -108,7 +116,7 @@ void os_dump_core(void)
+ 
+ void um_early_printk(const char *string, unsigned int length)
+ {
+-	(void)write(STDERR_FILENO, string, length);
++	harmosail_print(string, length);
+ }
+ 
+ static int quiet_info;
+@@ -131,7 +139,7 @@ static void host_message(int fd, const char *format, va_list args)
+ 	int length = vscnprintf(buffer, sizeof(buffer), format, args);
+ 
+ 	if (length > 0)
+-		(void)write(fd, buffer, (size_t)length);
++		harmosail_print(buffer, (size_t)length);
+ }
+ 
+ void os_info(const char *format, ...)
+--- a/os-Harmony/mem.c
++++ b/os-Harmony/mem.c
+@@ -6,21 +6,13 @@
+ #include <os.h>
+ #include "bridge.h"
+ 
+-#define UML_ANONYMOUS_PHYSICAL_MEMORY_PATH "uml:anonymous-physical-memory"
++#include "host.h"
+ 
+ int create_mem_file(unsigned long long length)
+ {
+-	int fd = darwin_uml_open(UML_ANONYMOUS_PHYSICAL_MEMORY_PATH,
+-				 O_RDWR, 0600);
+-
+-	if (fd < 0)
+-		return -errno;
+-	if (ftruncate(fd, (off_t)length) < 0) {
+-		int error = -errno;
+-		close(fd);
+-		return error;
+-	}
+-	return fd;
++	/* The carrier owns the unlinked file until linux_main has returned. */
++	int fd = harmosail_ram_fd();
++	return ftruncate(fd, (off_t)length) < 0 ? -errno : fd;
+ }
+ 
+ /*

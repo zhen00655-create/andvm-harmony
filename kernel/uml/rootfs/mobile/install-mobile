@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends python3 weston xwayland foot mousepad thunar \
+    fonts-dejavu-core fonts-noto-cjk adwaita-icon-theme libgl1-mesa-dri dbus-user-session dbus-x11

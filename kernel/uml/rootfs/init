@@ -1,0 +1,116 @@
+#!/bin/sh
+export PATH=/bin
+mount -t devtmpfs devtmpfs /dev || exit 1
+root_device=ubdb
+mount -t sysfs sysfs /sys || exit 1
+mount -t proc proc /proc || exit 1
+read -r cmdline </proc/cmdline || exit 1
+imported=0
+layered=0
+if [ -c /dev/hvc0 ]; then
+    imported=1
+    case " $cmdline " in
+        *" ubd1=harmosail-overlay "*) layered=1 ;;
+        *) root_device=ubda1 ;;
+    esac
+fi
+/sbin/grow-root "$root_device" || echo 'HarmoSail: ext4 growth incomplete; retaining the current filesystem.'
+if [ "$layered" = 1 ]; then
+    mkdir -p /lower /state || exit 1
+    mount -t erofs -o ro /dev/ubda /lower || exit 1
+    mount -t ext4 -o sync,noatime /dev/ubdb /state || exit 1
+    case " $cmdline " in
+        *" ubd2r=harmosail-migration-source "*)
+            if [ ! -f /state/migrated/complete ]; then
+                mount -t ext4 -o remount,rw,async /dev/ubdb /state || exit 1
+                /sbin/migrate-desktop || { echo 'HarmoSail: migration stopped; original disk is available.'; exit 1; }
+                mount -t ext4 -o remount,rw,sync,noatime /dev/ubdb /state || exit 1
+            fi ;;
+    esac
+    # An administrator can opt this disk into normal ext4 writeback. Always
+    # finish any migration under the original policy before applying it.
+    if [ -f /state/harmosail-async-writeback ]; then
+        mount -t ext4 -o remount,rw,async,noatime /dev/ubdb /state ||
+            echo 'HarmoSail: could not enable requested ext4 writeback'
+    fi
+    writable=/state
+    if [ -f /state/migrated/complete ]; then writable=/state/migrated; fi
+    mkdir -p "$writable/upper" "$writable/work" || exit 1
+    mount -t overlay -o "lowerdir=/lower,upperdir=$writable/upper,workdir=$writable/work" overlay /newroot || exit 1
+    mkdir -p /newroot/.uml-lower /newroot/.uml-state || exit 1
+    mount -o move /lower /newroot/.uml-lower || exit 1
+    mount -o move /state /newroot/.uml-state || exit 1
+else
+    mount -t ext4 -o sync,noatime "/dev/$root_device" /newroot || exit 1
+fi
+umount /proc || exit 1
+umount /sys || exit 1
+mount -t devtmpfs devtmpfs /newroot/dev || exit 1
+if [ "$imported" = 1 ]; then
+    # The virtual console already exists in devtmpfs. A slow first udev
+    # coldplug on armhf can outlive systemd's 90 s device job and strand
+    # serial-getty even after udev publishes the device. Extend only hvc0.
+    if [ -d /newroot/usr/lib/systemd/system ]; then
+        mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /newroot/run || exit 1
+        if [ -x /newroot/usr/bin/weston ] || [ -f /newroot/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/starter-installed-launchers.js ]; then
+            mkdir -p /newroot/run/harmosail/dsh
+            cp /harness/package.json /harness/package-lock.json /newroot/run/harmosail/dsh/ || exit 1
+            cp /harness/install-dsh /newroot/run/harmosail/ || exit 1
+            cp /mobile/start-desktop /mobile/start-app /mobile/install-mobile /mobile/weston.ini /newroot/run/harmosail/ || exit 1
+            if [ -f /mobile/drm-backend.so ]; then
+                cp /mobile/drm-backend.so /mobile/desktop-shell.so /mobile/harmosail-desktop /mobile/weston-COPYING /mobile/weston-preferred-mode.patch /mobile/weston-mobile-shell.patch /newroot/run/harmosail/ || exit 1
+            fi
+            cp /plasma/starter-login.sh /newroot/run/harmosail/ || exit 1
+            profile=/newroot/etc/profile.d/harmosail-starter-session.sh
+            if [ ! -e "$profile" ] && [ ! -L "$profile" ]; then
+                echo '[ ! -r /run/harmosail/starter-login.sh ] || . /run/harmosail/starter-login.sh' >"$profile" || exit 1
+            fi
+        fi
+        if [ -x /newroot/usr/bin/startplasma-wayland ] && [ -d /newroot/etc/xdg/autostart ]; then
+            mkdir -p /newroot/run/harmosail && cp /plasma/display-fit /newroot/run/harmosail/
+            # Repair this specific starter's empty bottom panel through Plasma's
+            # per-user update mechanism. Imported custom distributions opt out.
+            updates=/newroot/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates
+            if [ -f "$updates/starter-installed-launchers.js" ]; then
+                cp /plasma/repair-panel.js "$updates/harmosail-repair-empty-panel-v1.js" || exit 1
+                cp /plasma/cli-packages /newroot/run/harmosail/cli-packages || exit 1
+                cp /plasma/starter-login.sh /newroot/run/harmosail/ || exit 1
+                profile=/newroot/etc/profile.d/harmosail-starter-session.sh
+                if [ ! -e "$profile" ] && [ ! -L "$profile" ]; then
+                    echo '[ ! -r /run/harmosail/starter-login.sh ] || . /run/harmosail/starter-login.sh' >"$profile" || exit 1
+                fi
+                serial=/newroot/run/systemd/system/serial-getty@hvc0.service.d
+                mkdir -p "$serial" || exit 1
+                {
+                    echo '[Service]'
+                    echo 'Environment=TERM=xterm-256color'
+                } >"$serial/50-harmosail-terminal.conf" || exit 1
+            fi
+            entry=/newroot/etc/xdg/autostart/org.harmosail.DisplayFit.desktop
+            if [ ! -e "$entry" ]; then
+                cp /plasma/display-fit.desktop "$entry"
+            fi
+        fi
+        drop=/newroot/run/systemd/system/dev-hvc0.device.d
+        mkdir -p "$drop" || exit 1
+        {
+            echo '[Unit]'
+            echo 'JobTimeoutSec=10min'
+            echo 'JobRunningTimeoutSec=10min'
+        } >"$drop/harmosail.conf" || exit 1
+    fi
+    if [ "$layered" = 1 ]; then
+        echo 'HarmoSail: starting /sbin/init on EROFS with a persistent ext4 overlay'
+    else
+        echo 'HarmoSail: starting /sbin/init on the imported GPT disk'
+    fi
+    exec switch_root /newroot /sbin/init </dev/console >/dev/console 2>&1
+fi
+mount -t tmpfs -o mode=755 tmpfs /newroot/run || exit 1
+mkdir -p /newroot/run/harmosail || exit 1
+cp /harmosail/* /newroot/run/harmosail/ || exit 1
+if [ -f /newroot/etc/harmosail/boot-openrc ] && [ -x /newroot/sbin/openrc ] &&
+   [ -x /newroot/sbin/init ] && [ -f /newroot/etc/harmosail/inittab.openrc ]; then
+    exec switch_root /newroot /run/harmosail/console openrc </dev/console >/dev/console 2>&1
+fi
+exec switch_root /newroot /run/harmosail/console </dev/console >/dev/console 2>&1

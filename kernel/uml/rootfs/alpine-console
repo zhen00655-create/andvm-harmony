@@ -1,0 +1,29 @@
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root TERM=dumb
+export PS1='# '
+mount -t proc proc /proc || exit 1
+mount -t sysfs sysfs /sys || exit 1
+if [ -d /sys/fs/cgroup ]; then
+    mount -t cgroup2 cgroup2 /sys/fs/cgroup
+fi
+mount -t tmpfs tmpfs /tmp -o mode=1777 || exit 1
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+if mount -t ext4 -o sync,noatime /dev/ubda /data; then
+    cd /data || exit 1
+else
+    cd /root || exit 1
+fi
+ifconfig lo 127.0.0.1 up
+ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up && route add default gw 10.0.2.2
+echo "Alpine Linux $(cat /etc/alpine-release) on $(uname -m)"
+stty rows 30 cols 160 </dev/ttyS0
+if [ "${1:-}" = openrc ]; then
+    # Keep persistent inittab customizations and adapt existing roots at boot.
+    sed 's|^tty0::respawn:/run/harmosail/login-shell$|ttyS0::respawn:/run/harmosail/login-shell|' \
+        /etc/harmosail/inittab.openrc >/run/harmosail/inittab.active || exit 1
+    mount -o bind /run/harmosail/inittab.active /etc/inittab || exit 1
+    exec /sbin/init
+fi
+exec setsid -c /bin/sh -i </dev/ttyS0 >/dev/ttyS0 2>&1

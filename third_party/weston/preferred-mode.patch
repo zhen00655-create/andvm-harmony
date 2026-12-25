@@ -1,0 +1,70 @@
+--- a/libweston/backend-drm/drm.c
++++ b/libweston/backend-drm/drm.c
+@@ -2668,6 +2668,8 @@
+ 	ret = drm_connector_assign_connector_info(&head->connector, conn);
+ 
+ 	update_head_from_connector(head);
++	if (!ret && getenv("HARMOSAIL_WESTON_RESIZE"))
++		drm_output_follow_preferred_mode(head);
+ 	weston_head_set_content_protection_status(&head->base,
+ 					drm_head_get_current_protection(head));
+ 
+--- a/libweston/backend-drm/drm-internal.h
++++ b/libweston/backend-drm/drm-internal.h
+@@ -918,3 +918,6 @@
+ 	return NULL;
+ }
+ #endif
++
++void
++drm_output_follow_preferred_mode(struct drm_head *head);
+--- a/libweston/backend-drm/modes.c
++++ b/libweston/backend-drm/modes.c
+@@ -917,3 +917,47 @@
+ 
+ 	return 0;
+ }
++
++/* HarmoSail changes the preferred mode when the host window changes size.
++ * Keep output identity, client connections and pending atomic flips intact. */
++void
++drm_output_follow_preferred_mode(struct drm_head *head)
++{
++    struct weston_output *base = weston_head_get_output(&head->base);
++    drmModeConnector *conn = head->connector.conn;
++    struct drm_output *output;
++    struct weston_mode *item;
++    struct drm_mode *chosen = NULL;
++    const drmModeModeInfo *preferred = NULL;
++    unsigned count = 0;
++    if (!base || !base->enabled || !conn ||
++        conn->connection != DRM_MODE_CONNECTED ||
++        conn->connector_type != DRM_MODE_CONNECTOR_VIRTUAL)
++        return;
++    for (int i=0; i<conn->count_modes; ++i)
++        if (conn->modes[i].type & DRM_MODE_TYPE_PREFERRED) {
++            preferred = &conn->modes[i]; break;
++        }
++    if (!preferred || (base->current_mode->width == preferred->hdisplay &&
++                       base->current_mode->height == preferred->vdisplay))
++        return;
++    output = to_drm_output(base);
++    wl_list_for_each(item, &base->mode_list, link) {
++        struct drm_mode *candidate = to_drm_mode(item);
++        ++count;
++        if (drm_mode_pick_equivalent(&candidate->mode_info, preferred)) {
++            chosen=candidate; break;
++        }
++    }
++    /* Old modes can still be referenced by an in-flight flip. Retain them,
++     * but bound growth if a host continuously invents new window sizes. */
++    if (!chosen && count < 512)
++        chosen=drm_output_add_mode(output, preferred);
++    int scale = preferred->hdisplay > 1200 || preferred->vdisplay > 1200 ? 2 : 1;
++    if (!chosen || weston_output_mode_set_native(base, &chosen->base, scale) < 0) {
++        weston_log("HarmoSail: preferred output mode could not be applied\n");
++        return;
++    }
++    weston_log("HarmoSail: applied preferred output mode %dx%d\n",
++               chosen->base.width, chosen->base.height);
++}

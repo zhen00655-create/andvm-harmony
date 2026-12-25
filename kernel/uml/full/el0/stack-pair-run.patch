@@ -1,0 +1,43 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -1534,0 +1535 @@
++        if (is64 && !wb && e->rn == 31) goto L_STACK_PAIRS;
+@@ -1546,2 +1547,36 @@
+-        NEXT;
+-    }
++        if (is64 && !wb && e->rn == 31) goto L_STACK_PAIRS;
++        NEXT;
++    }
++
++
++L_STACK_PAIRS:
++    /* Re-read each live instruction after the previous store. A sequential
++     * pair may alias code, cross a data page, or fault on its second word. */
++    while (budget > 1 && !*event && !c->halted && (pc & 4095)) {
++        u32 next;
++        __builtin_memcpy(&next, instruction + 4, sizeof(next));
++        /* 64-bit integer STP/LDP, signed offset, SP base, no writeback. */
++        if ((next & 0xff8003e0U) != 0xa90003e0U) break;
++        current = pc;
++        pc += 4;
++        instruction += 4;
++        ++e;
++        --budget;
++        u64 addr = reg_xsp(c, 31) + (u64)sign_extend((next >> 15) & 127, 7) * 8;
++        unsigned first = next & 31, second = (next >> 10) & 31;
++        if (next & (1U << 22)) {
++            u64 a, b;
++            if (!harmosail_read_pair(c, addr, true, &a, &b)) break;
++            set_x(c, first, a);
++            set_x(c, second, b);
++        } else if (!harmosail_write_pair(c, addr, true, reg_x(c, first), reg_x(c, second))) {
++            break;
++        }
++#ifdef HARMOSAIL_SAMPLE_STACK_PAIRS
++        /* Diagnostic build only. A marker counts 65,536 successfully
++         * executed successors on this carrier, excluding each run's head. */
++        static _Thread_local unsigned fused;
++        if ((++fused & 65535U) == 0) fprintf(stderr, "\nHS_STACK_PAIR_CHUNK\n");
++#endif
++    }
++    NEXT;

@@ -1,0 +1,348 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -8,13 +8,19 @@
+  * (including architecturally-unallocated patterns decode.c happens to accept
+  * leniently) is left as PD_GENERIC, which re-dispatches into exec_a64 — so
+  * behavior for those stays byte-identical by construction. */
+-#include "machine.h"
+-#include "thread.h"
++#include "mmu.h"
+ #include "predecode.h"
+-
+-__thread PDEnt g_pdcache[PD_SIZE];
+-
+-int g_predecode = 1;   /* cleared by -nopd */
++#include "native_sha.h"
++
++extern bool harmosail_fetch_slow(CPU *cpu, FetchCache *cache, u64 pc, u32 *word);
++static inline bool fetch(CPU *cpu, FetchCache *cache, u64 pc, u32 *word)
++{
++    if (LIKELY(cache->host && IFETCH_KEY(pc) == cache->page)) {
++        __builtin_memcpy(word, cache->host + (pc & 4095), sizeof(*word));
++        return true;
++    }
++    return harmosail_fetch_slow(cpu, cache, pc, word);
++}
+
+ #define BIT(i)      ((insn >> (i)) & 1u)
+ #define BITS(hi,lo) ((insn >> (lo)) & ((1u << ((hi) - (lo) + 1)) - 1))
+@@ -465,6 +471,7 @@
+         case 0xa: case 0xb: fill_branch(e, insn); break;
+         case 0x4: case 0x6: case 0xc: case 0xe: fill_ldst(e, insn); break;
+         case 0x5: case 0xd: fill_dp_reg(e, insn); break;
++        case 7: case 15: e->op = sha_op(insn); break;
+         default: break;
+     }
+ }
+@@ -472,27 +479,34 @@
+ /* ---- helpers transcribed from decode.c (which must stay unmodified) ---- */
+
+ static inline u64 pd_awc(u64 x, u64 y, int cin, bool is64, u32 *flags) {
+-    u64 res;
+-    u32 N, Z, C, V;
+-    if (is64) {
+-        u64 t = x + y;
+-        res = t + (unsigned)cin;
+-        C = (t < x) | (res < t);
+-        V = (u32)((~(x ^ y) & (x ^ res)) >> 63);
+-        N = (u32)(res >> 63);
+-        Z = (res == 0);
++    /* All callers use carry zero for addition or complemented subtraction
++     * with carry one. Let the host perform the same-width arithmetic. */
++    u64 res, nzcv;
++    if (cin) {
++        y = ~y;
++        if (is64)
++            __asm__("subs %0, %2, %3\n\tmrs %1, nzcv" : "=&r"(res), "=r"(nzcv) : "r"(x), "r"(y) : "cc");
++        else
++            __asm__("subs %w0, %w2, %w3\n\tmrs %1, nzcv" : "=&r"(res), "=r"(nzcv) : "r"(x), "r"(y) : "cc");
++    } else if (is64) {
++        __asm__("adds %0, %2, %3\n\tmrs %1, nzcv" : "=&r"(res), "=r"(nzcv) : "r"(x), "r"(y) : "cc");
+     } else {
+-        u32 xx = (u32)x, yy = (u32)y;
+-        u64 u = (u64)xx + (u64)yy + (unsigned)cin;
+-        res = (u32)u;
+-        C = (u32)((u >> 32) & 1);
+-        s64 s = (s64)(s32)xx + (s64)(s32)yy + cin;
+-        V = ((s64)(s32)(u32)res != s);
+-        N = (u32)((u32)res >> 31);
+-        Z = ((u32)res == 0);
+-    }
+-    *flags = (N ? PS_N : 0) | (Z ? PS_Z : 0) | (C ? PS_C : 0) | (V ? PS_V : 0);
++        __asm__("adds %w0, %w2, %w3\n\tmrs %1, nzcv" : "=&r"(res), "=r"(nzcv) : "r"(x), "r"(y) : "cc");
++    }
++    *flags = (u32)nzcv;
+     return res;
++}
++
++/* Bit i says whether a condition holds for NZCV nibble i. AL and NV
++ * both succeed for these conditional branches/selects/compares. */
++static inline bool pd_condition(u32 nzcv, unsigned cond) {
++    enum { n = 0xff00, z = 0xf0f0, c = 0xcccc, v = 0xaaaa, all = 0xffff,
++           hi = c & (all ^ z), ge = all ^ (n ^ v), gt = ge & (all ^ z) };
++    static const uint16_t masks[16] = {
++        z, all ^ z, c, all ^ c, n, all ^ n, v, all ^ v,
++        hi, all ^ hi, ge, all ^ ge, gt, all ^ gt, all, all
++    };
++    return (masks[cond] >> (nzcv >> 28)) & 1;
+ }
+
+ static inline void pd_logical_flags(CPU *c, u64 res, bool is64) {
+@@ -544,12 +558,15 @@
+  * nearly every dispatch. pd_run executes instructions back-to-back and
+  * returns to emu_loop only when something rare needs the loop's attention
+  * (recorded exception, pending signal, stop/halt, fetch fault). */
+-void pd_run(CPU *c) {
++void pd_run(CPU *c, unsigned budget, const int *event, PDEnt *entries) {
++    FetchCache code = {0};
+     /* Range default + per-id overrides: the override is the point. */
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Woverride-init"
+     static const void *pd_tab[256] = {
+         [0 ... 255] = &&L_GENERIC,
++        [PD_SHA256H ... PD_SHA256SU1] = &&L_SHA256,
++        [PD_SHA512H ... PD_SHA512SU1] = &&L_SHA512,
+         [PD_NOP] = &&L_NOP,
+         [PD_B] = &&L_B,
+         [PD_BL] = &&L_BL,
+@@ -755,71 +772,94 @@
+         [PD_STPDPOST] = &&L_STPD,
+     };
+ #pragma GCC diagnostic pop
++    /* Keep the two guest PCs in registers across decoded instructions. Publish
++     * architectural state at generic execution, faults, and budget exits. */
++    u64 pc = c->pc, current;
+     PDEnt *e;
++    const u8 *instruction;
+     u32 insn;
+
+-#define NEXT do { \
+-        c->icount++; \
+-        if (UNLIKELY(c->stop | c->halted)) return; \
+-        if (UNLIKELY(g_tls.pend_exc.valid)) return; \
+-        if (UNLIKELY(g_sig_npend)) return; \
+-        c->cur_insn_pc = c->pc; \
+-        if (UNLIKELY(!mem_ifetch(c, c->pc, &insn))) return; \
+-        c->pc += 4; \
+-        e = &g_pdcache[(c->cur_insn_pc >> 2) & PD_MASK]; \
++/* A sequential instruction inside this page has adjacent host bytes and an
++ * adjacent decode slot. Branches, generic handlers and page boundaries use
++ * the full lookup. Always re-read the live word, including after a store. */
++#define DISPATCH_NEXT(linear) do { \
++        if (UNLIKELY(*event || --budget == 0 || c->halted)) goto leave; \
++        current = pc; \
++        if ((linear) && LIKELY((current & 4095) != 0)) { \
++            instruction += 4; \
++            ++e; \
++            __builtin_memcpy(&insn, instruction, sizeof(insn)); \
++        } else { \
++            if (UNLIKELY(!fetch(c, &code, current, &insn))) goto leave; \
++            instruction = code.host + (current & 4095); \
++            e = &entries[(current >> 2) & PD_MASK]; \
++        } \
++        pc += 4; \
+         if (UNLIKELY(e->insn != insn)) pd_fill(e, insn); \
+         goto *pd_tab[e->op]; \
+     } while (0)
+
+-    /* Entry: emu_loop has just run the rare-event checks for us. */
+-    c->cur_insn_pc = c->pc;
+-    if (UNLIKELY(!mem_ifetch(c, c->pc, &insn))) return;
+-    c->pc += 4;
+-    e = &g_pdcache[(c->cur_insn_pc >> 2) & PD_MASK];
++#define NEXT DISPATCH_NEXT(true)
++#define NEXT_TARGET DISPATCH_NEXT(false)
++    _Static_assert(PD_SIZE >= 1024 && PD_SIZE % 1024 == 0,
++                   "Decode entries must span complete instruction pages");
++    current = pc;
++    if (UNLIKELY(!fetch(c, &code, pc, &insn))) goto leave;
++    instruction = code.host + (pc & 4095);
++    pc += 4;
++    e = &entries[(current >> 2) & PD_MASK];
+     if (UNLIKELY(e->insn != insn)) pd_fill(e, insn);
+     goto *pd_tab[e->op];
+
+ L_GENERIC:
+-    exec_a64(c, insn); NEXT;
++    c->pc = pc;
++    c->cur_insn_pc = current;
++    exec_a64(c, insn);
++    pc = c->pc;
++    NEXT_TARGET;
++L_SHA256:
++    native_sha256(c, e); NEXT;
++L_SHA512:
++    native_sha512(c, e); NEXT;
+ L_NOP:
+     NEXT;
+
+     /* ---- branches ---- */
+ L_B:
+-    c->pc = c->cur_insn_pc + e->imm; NEXT;
++    pc = current + e->imm; NEXT_TARGET;
+ L_BL:
+-        set_x(c, 30, c->cur_insn_pc + 4);
+-        c->pc = c->cur_insn_pc + e->imm;
+-        NEXT;
++        set_x(c, 30, current + 4);
++        pc = current + e->imm;
++        NEXT_TARGET;
+ L_BCOND:
+-        if (cond_holds(c, e->rd)) c->pc = c->cur_insn_pc + e->imm;
+-        NEXT;
++        if (pd_condition(c->nzcv, e->rd)) pc = current + e->imm;
++        NEXT_TARGET;
+ L_CBZ64:
+-    if (reg_x(c, e->rd) == 0) c->pc = c->cur_insn_pc + e->imm;
+-    NEXT;
++    if (reg_x(c, e->rd) == 0) pc = current + e->imm;
++    NEXT_TARGET;
+ L_CBZ32:
+-    if ((u32)reg_x(c, e->rd) == 0) c->pc = c->cur_insn_pc + e->imm;
+-    NEXT;
++    if ((u32)reg_x(c, e->rd) == 0) pc = current + e->imm;
++    NEXT_TARGET;
+ L_CBNZ64:
+-    if (reg_x(c, e->rd) != 0) c->pc = c->cur_insn_pc + e->imm;
+-    NEXT;
++    if (reg_x(c, e->rd) != 0) pc = current + e->imm;
++    NEXT_TARGET;
+ L_CBNZ32:
+-    if ((u32)reg_x(c, e->rd) != 0) c->pc = c->cur_insn_pc + e->imm;
+-    NEXT;
++    if ((u32)reg_x(c, e->rd) != 0) pc = current + e->imm;
++    NEXT_TARGET;
+ L_TBZ:
+-    if (!((reg_x(c, e->rd) >> e->rm) & 1)) c->pc = c->cur_insn_pc + e->imm;
+-    NEXT;
++    if (!((reg_x(c, e->rd) >> e->rm) & 1)) pc = current + e->imm;
++    NEXT_TARGET;
+ L_TBNZ:
+-    if (((reg_x(c, e->rd) >> e->rm) & 1)) c->pc = c->cur_insn_pc + e->imm;
+-    NEXT;
++    if (((reg_x(c, e->rd) >> e->rm) & 1)) pc = current + e->imm;
++    NEXT_TARGET;
+ L_BR:
+-    c->pc = reg_x(c, e->rn); NEXT;
++    pc = reg_x(c, e->rn); NEXT_TARGET;
+ L_BLR:
+     {
+         u64 tgt = reg_x(c, e->rn);           /* read before writing x30 */
+-        set_x(c, 30, c->cur_insn_pc + 4);
+-        c->pc = tgt;
+-        NEXT;
++        set_x(c, 30, current + 4);
++        pc = tgt;
++        NEXT_TARGET;
+     }
+
+     /* ---- add/sub immediate ---- */
+@@ -886,9 +926,9 @@
+         set_x(c, e->rd, (u32)((reg_x(c, e->rd) & ~(0xffffULL << e->rm)) | e->imm));
+         NEXT;
+ L_ADR:
+-    set_x(c, e->rd, c->cur_insn_pc + e->imm); NEXT;
++    set_x(c, e->rd, current + e->imm); NEXT;
+ L_ADRP:
+-    set_x(c, e->rd, (c->cur_insn_pc & ~0xfffULL) + e->imm); NEXT;
++    set_x(c, e->rd, (current & ~0xfffULL) + e->imm); NEXT;
+
+     /* ---- bitfield aliases ---- */
+ L_LSL64I:
+@@ -1108,7 +1148,7 @@
+         bool is64 = (e->op == PD_CSEL64 || e->op == PD_CSINC64 ||
+                      e->op == PD_CSINV64 || e->op == PD_CSNEG64);
+         u64 r;
+-        if (cond_holds(c, (unsigned)e->imm)) r = reg_x(c, e->rn);
++        if (pd_condition(c->nzcv, (unsigned)e->imm)) r = reg_x(c, e->rn);
+         else {
+             u64 m = reg_x(c, e->rm);
+             if (e->op == PD_CSEL64 || e->op == PD_CSEL32) r = m;
+@@ -1133,7 +1173,7 @@
+                     e->op == PD_CCMP64R || e->op == PD_CCMP32R);
+         bool is_imm = (e->op == PD_CCMP64I || e->op == PD_CCMP32I ||
+                        e->op == PD_CCMN64I || e->op == PD_CCMN32I);
+-        if (cond_holds(c, (unsigned)e->imm & 15)) {
++        if (pd_condition(c->nzcv, (unsigned)e->imm & 15)) {
+             u64 n = reg_x(c, e->rn);
+             u64 m = is_imm ? ((e->imm >> 8) & 31) : reg_x(c, e->rm);
+             u32 fl;
+@@ -1364,19 +1404,19 @@
+ L_LDRLIT64:
+     {
+         u64 v;
+-        if (mem_read(c, c->cur_insn_pc + e->imm, 8, &v)) set_x(c, e->rd, v);
++        if (mem_read(c, current + e->imm, 8, &v)) set_x(c, e->rd, v);
+         NEXT;
+     }
+ L_LDRLIT32:
+     {
+         u64 v;
+-        if (mem_read(c, c->cur_insn_pc + e->imm, 4, &v)) set_x(c, e->rd, (u32)v);
++        if (mem_read(c, current + e->imm, 4, &v)) set_x(c, e->rd, (u32)v);
+         NEXT;
+     }
+ L_LDRLITV:
+     {   /* SIMD&FP literal: rm = byte count 4/8/16; zero-extends into V[rd] */
+         V128 v; v.d[0] = 0; v.d[1] = 0;
+-        u64 va = c->cur_insn_pc + e->imm;
++        u64 va = current + e->imm;
+         if (e->rm == 16) { if (mem_read128(c, va, &v)) c->v[e->rd] = v; }
+         else { u64 t; if (mem_read(c, va, e->rm, &t)) { v.d[0] = t; c->v[e->rd] = v; } }
+         NEXT;
+@@ -1517,5 +1557,11 @@
+         NEXT;
+     }
+
++leave:
++    c->pc = pc;
++    c->cur_insn_pc = current;
++
+ #undef NEXT
++#undef NEXT_TARGET
++#undef DISPATCH_NEXT
+ }
+--- a/predecode.h
++++ b/predecode.h
+@@ -24,10 +24,10 @@
+
+ #include "cpu.h"
+
+-/* Direct-mapped by (pc>>2), 16 B entries. Sized by measured miss rate on a
+- * busybox-sh workload: 8 K entries missed 12.9%, 16 K 4.6%, 32 K 2.2%, 64 K
+- * no better than 32 K. 16 K (256 KB/thread) is the size/benefit knee. */
+-#define PD_BITS 14
++/* One decoded instruction per slot, indexed by PC. Entries are validated
++ * against the live instruction word on every hit. The 64K slots occupy
++ * 1 MiB on each interpreter carrier that uses this cache. */
++#define PD_BITS 16
+ #define PD_SIZE (1u << PD_BITS)
+ #define PD_MASK (PD_SIZE - 1)
+
+@@ -38,8 +38,7 @@
+     u64 imm;       /* immediate/offset/mask/4th operand, pre-computed at fill */
+ } PDEnt;
+
+-extern __thread PDEnt g_pdcache[PD_SIZE];
+-extern int g_predecode;            /* cleared by -nopd (diagnostic mode) */
++
+
+ enum {
+     PD_GENERIC = 0,   /* everything else: dispatch to exec_a64 */
+@@ -136,13 +135,15 @@
+     PD_LDPD, PD_LDPDPRE, PD_LDPDPOST,
+     PD_STPD, PD_STPDPRE, PD_STPDPOST,
+
++    PD_SHA256H, PD_SHA256H2, PD_SHA256SU0, PD_SHA256SU1,
++    PD_SHA512H, PD_SHA512H2, PD_SHA512SU0, PD_SHA512SU1,
+     PD_NOPS_
+ };
+
+ /* Run instructions back-to-back through the decode cache (direct-threaded
+  * dispatch). Returns when the loop must intervene: recorded exception,
+  * pending signal, stop/halt, or an instruction-fetch fault. */
+-void pd_run(CPU *c);
++void pd_run(CPU *c, unsigned budget, const int *event, PDEnt *entries);
+
+ /* Classify one instruction word into a PDEnt (dense op id + pre-extracted
+  * operands; PD_GENERIC when unrecognized). Also the JIT frontend's decoder. */

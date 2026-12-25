@@ -1,0 +1,24 @@
+#!/bin/sh
+# Check the existing ext4 geometry before touching the unmounted filesystem.
+set -u
+case "${1:-}" in ubdb|ubda1) device=/dev/"$1" ;; *) exit 1 ;; esac
+read -r sectors <"/sys/class/block/$1/size" || exit 1
+geometry=$(/sbin/dumpe2fs -h "$device" 2>/dev/null) || exit 1
+blocks=
+size=
+while IFS=: read -r name value; do
+    case "$name" in
+        'Block count') set -- $value; blocks=${1:-} ;;
+        'Block size') set -- $value; size=${1:-} ;;
+    esac
+done <<END
+$geometry
+END
+case "$blocks:$size" in *[!0-9:]*|:*|*:) exit 1 ;; esac
+case "$size" in 1024|2048|4096) ;; *) exit 1 ;; esac
+[ "$blocks" -lt "$((sectors / (size / 512)))" ] || exit 0
+/sbin/e2fsck -p -f "$device"
+status=$?
+[ "$status" -lt 4 ] || exit "$status"
+/sbin/resize2fs "$device" || exit 1
+sync

@@ -1,0 +1,64 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -826,0 +827,17 @@
++/* A compare/test followed by B.cond consumes two instructions. Look
++ * ahead only within the current executable mapping and scheduling budget. */
++#define NEXT_FLAGS do { \
++        if (budget > 1 && (pc & 4095)) { \
++            u32 branch; \
++            __builtin_memcpy(&branch, instruction + 4, sizeof(branch)); \
++            if ((branch & 0xff000010u) == 0x54000000u) { \
++                --budget; \
++                current = pc; \
++                s64 delta = ((s32)(branch << 8) >> 13) * (s64)4; \
++                pc += pd_condition(c->nzcv, branch & 15) ? (u64)delta : 4; \
++                NEXT_TARGET; \
++            } \
++        } \
++        NEXT; \
++    } while (0)
++
+@@ -877 +894 @@
+-        c->nzcv = fl; set_x(c, e->rd, r); NEXT;
++        c->nzcv = fl; set_x(c, e->rd, r); NEXT_FLAGS;
+@@ -882 +899 @@
+-        c->nzcv = fl; set_x(c, e->rd, (u32)r); NEXT;
++        c->nzcv = fl; set_x(c, e->rd, (u32)r); NEXT_FLAGS;
+@@ -887 +904 @@
+-        c->nzcv = fl; set_x(c, e->rd, r); NEXT;
++        c->nzcv = fl; set_x(c, e->rd, r); NEXT_FLAGS;
+@@ -892 +909 @@
+-        c->nzcv = fl; set_x(c, e->rd, (u32)r); NEXT;
++        c->nzcv = fl; set_x(c, e->rd, (u32)r); NEXT_FLAGS;
+@@ -911 +928 @@
+-        pd_logical_flags(c, r, true); set_x(c, e->rd, r); NEXT;
++        pd_logical_flags(c, r, true); set_x(c, e->rd, r); NEXT_FLAGS;
+@@ -916 +933 @@
+-        pd_logical_flags(c, r, false); set_x(c, e->rd, r); NEXT;
++        pd_logical_flags(c, r, false); set_x(c, e->rd, r); NEXT_FLAGS;
+@@ -1002 +1019 @@
+-        pd_logical_flags(c, r, true); set_x(c, e->rd, r); NEXT;
++        pd_logical_flags(c, r, true); set_x(c, e->rd, r); NEXT_FLAGS;
+@@ -1007 +1024 @@
+-        pd_logical_flags(c, r, false); set_x(c, e->rd, r); NEXT;
++        pd_logical_flags(c, r, false); set_x(c, e->rd, r); NEXT_FLAGS;
+@@ -1012 +1029 @@
+-        pd_logical_flags(c, r, true); set_x(c, e->rd, r); NEXT;
++        pd_logical_flags(c, r, true); set_x(c, e->rd, r); NEXT_FLAGS;
+@@ -1017 +1034 @@
+-        pd_logical_flags(c, r, false); set_x(c, e->rd, r); NEXT;
++        pd_logical_flags(c, r, false); set_x(c, e->rd, r); NEXT_FLAGS;
+@@ -1051 +1068 @@
+-        c->nzcv = fl; set_x(c, e->rd, r); NEXT;
++        c->nzcv = fl; set_x(c, e->rd, r); NEXT_FLAGS;
+@@ -1056 +1073 @@
+-        c->nzcv = fl; set_x(c, e->rd, (u32)r); NEXT;
++        c->nzcv = fl; set_x(c, e->rd, (u32)r); NEXT_FLAGS;
+@@ -1061 +1078 @@
+-        c->nzcv = fl; set_x(c, e->rd, r); NEXT;
++        c->nzcv = fl; set_x(c, e->rd, r); NEXT_FLAGS;
+@@ -1066 +1083 @@
+-        c->nzcv = fl; set_x(c, e->rd, (u32)r); NEXT;
++        c->nzcv = fl; set_x(c, e->rd, (u32)r); NEXT_FLAGS;
+@@ -1563,0 +1581 @@
++#undef NEXT_FLAGS

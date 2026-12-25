@@ -1,0 +1,17 @@
+#!/bin/sh
+# Run inside the guest. Activate only after the distribution finished installing.
+set -eu
+if [ -n "${HARMOSAIL_APK_REPOSITORIES:-}" ]; then
+    apk --repositories-file "$HARMOSAIL_APK_REPOSITORIES" add --no-cache alpine-base openrc
+else
+    apk add --no-cache alpine-base openrc
+fi
+mkdir -p /etc/harmosail
+if [ ! -e /etc/harmosail/inittab.openrc ]; then
+    cp /run/harmosail/inittab /etc/harmosail/inittab.openrc.new
+    mv /etc/harmosail/inittab.openrc.new /etc/harmosail/inittab.openrc
+fi
+rc-update add local default
+touch /etc/harmosail/boot-openrc
+sync
+echo 'OpenRC enabled for the next cold boot.'

@@ -1,0 +1,15 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -18,0 +19,6 @@
++// Mix high page bits into the cache set while keeping the 1024 slots
++// of each code page contiguous for the sequential dispatch path.
++static inline unsigned decode_slot(u64 pc) {
++    return ((pc >> 2) ^ ((pc >> 18) << 10)) & PD_MASK;
++}
++
+@@ -842 +848 @@
+-            e = &entries[(current >> 2) & PD_MASK]; \
++            e = &entries[decode_slot(current)]; \
+@@ -856 +862 @@
+-    e = &entries[(current >> 2) & PD_MASK];
++    e = &entries[decode_slot(current)];

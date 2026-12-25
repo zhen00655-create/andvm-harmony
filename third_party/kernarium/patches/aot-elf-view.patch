@@ -1,0 +1,17 @@
+--- a/tools/aot/rewrite.py
++++ b/tools/aot/rewrite.py
+@@ -2408,10 +2408,12 @@
+ def build_unit(job: tuple) -> dict:
+     """One library to its self-contained unit (runs in a worker process)."""
+     index, name, file_path, count_retired = job[:4]
++    return build_elf_unit(index, name, elf64.Elf(pathlib.Path(file_path).read_bytes()), count_retired, file_path)
++
++
++def build_elf_unit(index, name, elf, count_retired, file_path) -> dict:
+     decoder = a64decode.Decoder(a64decode.DEFAULT_TABLE)
+     layout = read_layout(LAYOUT_HEADER)
+-    data = pathlib.Path(file_path).read_bytes()
+-    elf = elf64.Elf(data)
+     library = Library(index, name, elf, decoder, layout, count_retired)
+     segment = library.segment
+     digests = []

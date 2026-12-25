@@ -1,0 +1,44 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -880,27 +880,27 @@
+         set_x(c, 30, current + 4);
+         pc = current + e->imm;
+         NEXT_TARGET;
++/* A fall-through consumes the adjacent live word. NEXT still checks the
++ * instruction budget and performs a checked fetch at the page boundary. */
++#define COND_BRANCH(taken) do { \
++        if (taken) { pc = current + e->imm; NEXT_TARGET; } \
++        NEXT; \
++    } while (0)
+ L_BCOND:
+-        if (pd_condition(c->nzcv, e->rd)) pc = current + e->imm;
+-        NEXT_TARGET;
++    COND_BRANCH(pd_condition(c->nzcv, e->rd));
+ L_CBZ64:
+-    if (reg_x(c, e->rd) == 0) pc = current + e->imm;
+-    NEXT_TARGET;
++    COND_BRANCH(reg_x(c, e->rd) == 0);
+ L_CBZ32:
+-    if ((u32)reg_x(c, e->rd) == 0) pc = current + e->imm;
+-    NEXT_TARGET;
++    COND_BRANCH((u32)reg_x(c, e->rd) == 0);
+ L_CBNZ64:
+-    if (reg_x(c, e->rd) != 0) pc = current + e->imm;
+-    NEXT_TARGET;
++    COND_BRANCH(reg_x(c, e->rd) != 0);
+ L_CBNZ32:
+-    if ((u32)reg_x(c, e->rd) != 0) pc = current + e->imm;
+-    NEXT_TARGET;
++    COND_BRANCH((u32)reg_x(c, e->rd) != 0);
+ L_TBZ:
+-    if (!((reg_x(c, e->rd) >> e->rm) & 1)) pc = current + e->imm;
+-    NEXT_TARGET;
++    COND_BRANCH(!((reg_x(c, e->rd) >> e->rm) & 1));
+ L_TBNZ:
+-    if (((reg_x(c, e->rd) >> e->rm) & 1)) pc = current + e->imm;
+-    NEXT_TARGET;
++    COND_BRANCH((reg_x(c, e->rd) >> e->rm) & 1);
++#undef COND_BRANCH
+ L_BR:
+     pc = reg_x(c, e->rn); NEXT_TARGET;
+ L_BLR:

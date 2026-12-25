@@ -1,0 +1,26 @@
+--- a/irq.c
++++ b/irq.c
+@@ -70,6 +70,9 @@
+ {
+ 	int n, err;
+ 
++	if (epollfd < 0)
++		return 0;
++
+ 	n = epoll_wait(epollfd,
+ 		(struct epoll_event *) &epoll_events, MAX_EPOLL_EVENTS, 0);
+ 	if (n < 0) {
+@@ -135,11 +138,12 @@
+ 
+ void os_set_ioignore(void)
+ {
+-	signal(SIGIO, SIG_IGN);
++	/* All device events are polled on the carrier thread. */
+ }
+ 
+ void os_close_epoll_fd(void)
+ {
+ 	/* Needed so we do not leak an fd when rebooting */
+ 	os_close_file(epollfd);
++	epollfd = -1;
+ }

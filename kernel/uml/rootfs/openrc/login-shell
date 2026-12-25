@@ -1,0 +1,5 @@
+#!/bin/sh
+export HOME=/root TERM=dumb
+export PS1='# '
+cd /data || cd /
+exec /bin/sh -i

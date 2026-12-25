@@ -1,0 +1,275 @@
+--- a/darwin/cpu/gadget_body_arena.hpp
++++ b/darwin/cpu/gadget_body_arena.hpp
+@@ -11 +11 @@
+-#include <memory_resource>
++#include "host_library.hpp"
+@@ -70 +70 @@
+-	explicit BodyArena(std::pmr::memory_resource *upstream) noexcept
++	explicit BodyArena(harmosail::x86::pmr::memory_resource *upstream) noexcept
+@@ -622 +622 @@
+-	std::pmr::memory_resource *upstream_;
++	harmosail::x86::pmr::memory_resource *upstream_;
+--- a/darwin/cpu/x86_64/code_page_registry.cpp
++++ b/darwin/cpu/x86_64/code_page_registry.cpp
+@@ -1,0 +2 @@
++#include "host_library.hpp"
+@@ -153 +154 @@
+-		std::atomic_ref<std::uint64_t>{
++		harmosail::x86::atomic_ref<std::uint64_t>{
+@@ -246 +247 @@
+-				std::atomic_ref<std::uint64_t>{
++				harmosail::x86::atomic_ref<std::uint64_t>{
+--- a/darwin/cpu/x86_64/gadgets/engine/common.inc
++++ b/darwin/cpu/x86_64/gadgets/engine/common.inc
+@@ -7 +7 @@
+-#define CSYM(symbol) _##symbol
++#define CSYM(symbol) symbol
+--- a/darwin/cpu/x86_64/gadgets/engine/generate_baked.py
++++ b/darwin/cpu/x86_64/gadgets/engine/generate_baked.py
+@@ -130 +130 @@
+-        self.emit('\t.pushsection __DATA,__const')
++        self.emit('\t.pushsection .data.rel.ro,"aw",%progbits')
+--- a/darwin/cpu/x86_64/gadgets/engine/region.inc
++++ b/darwin/cpu/x86_64/gadgets/engine/region.inc
+@@ -23,2 +23,2 @@
+-#define GADGET_SECTION_BANK __TEXT,__x86_bank,regular,pure_instructions
+-#define GADGET_SECTION_COLD __TEXT,__x86_cold,regular,pure_instructions
++#define GADGET_SECTION_BANK .text.x86_bank,"ax",%progbits
++#define GADGET_SECTION_COLD .text.x86_cold,"ax",%progbits
+@@ -111,2 +111,3 @@
+-	.private_extern _uml_x86_64_gadget_region_bank
+-_uml_x86_64_gadget_region_bank:
++	.global uml_x86_64_gadget_region_bank
++	.hidden uml_x86_64_gadget_region_bank
++uml_x86_64_gadget_region_bank:
+@@ -115,2 +116,3 @@
+-	.private_extern _uml_x86_64_gadget_cold_section_begin
+-_uml_x86_64_gadget_cold_section_begin:
++	.global uml_x86_64_gadget_cold_section_begin
++	.hidden uml_x86_64_gadget_cold_section_begin
++uml_x86_64_gadget_cold_section_begin:
+--- a/darwin/cpu/x86_64/gadgets/executor.cpp
++++ b/darwin/cpu/x86_64/gadgets/executor.cpp
+@@ -30 +29,0 @@
+-#include <memory_resource>
+@@ -40 +39 @@
+-#include <malloc/malloc.h>
++#include <malloc.h>
+@@ -1224 +1223 @@
+-			slabs += malloc_size(slab.get());
++			slabs += malloc_usable_size(slab.get());
+@@ -1488,2 +1487 @@
+-		const auto replay = program.replay_bytes();
+-		const auto decoded = replay != 0 ? malloc_good_size(replay) : 0;
++		const auto decoded = program.replay_bytes();
+@@ -2418 +2416,2 @@
+-			std::ranges::fill(storage_->entries, NativeTlbEntry{});
++			std::fill(std::begin(storage_->entries), std::end(storage_->entries),
++				NativeTlbEntry{});
+--- a/darwin/cpu/x86_64/gadgets/native_memory.cpp
++++ b/darwin/cpu/x86_64/gadgets/native_memory.cpp
+@@ -1,0 +2 @@
++#include "host_library.hpp"
+@@ -227 +228 @@
+-		std::atomic_ref<std::uintptr_t>{entry.write_data_minus_address}
++		harmosail::x86::atomic_ref<std::uintptr_t>{entry.write_data_minus_address}
+@@ -229 +230 @@
+-		std::atomic_ref<std::uint64_t>{entry.write_page}.store(
++		harmosail::x86::atomic_ref<std::uint64_t>{entry.write_page}.store(
+--- a/darwin/cpu/x86_64/gadgets/program.cpp
++++ b/darwin/cpu/x86_64/gadgets/program.cpp
+@@ -149 +149 @@
+-		auto storage = std::make_unique_for_overwrite<std::byte[]>(bytes);
++		auto storage = std::unique_ptr<std::byte[]>(new std::byte[bytes]);
+@@ -170,3 +170,3 @@
+-	auto stream = std::make_unique_for_overwrite<std::uintptr_t[]>(
+-		stream_header_words + words.size());
+-	auto bytes = std::make_unique_for_overwrite<std::byte[]>(source.size());
++	auto stream = std::unique_ptr<std::uintptr_t[]>(
++		new std::uintptr_t[stream_header_words + words.size()]);
++	auto bytes = std::unique_ptr<std::byte[]>(new std::byte[source.size()]);
+--- a/darwin/cpu/x86_64/gadgets/program.hpp
++++ b/darwin/cpu/x86_64/gadgets/program.hpp
+@@ -2,0 +3,2 @@
++
++#include <malloc.h>
+@@ -271,2 +273,2 @@
+-		return decoded_.load(std::memory_order_relaxed) == nullptr ? 0 :
+-			std::size_t{instructions_} * sizeof(Gadget);
++		const auto allocation = decoded_.load(std::memory_order_acquire);
++		return allocation ? malloc_usable_size(allocation) : 0;
+--- a/darwin/cpu/x86_64/gadgets/translation_body.hpp
++++ b/darwin/cpu/x86_64/gadgets/translation_body.hpp
+@@ -3,0 +4 @@
++#include "host_library.hpp"
+@@ -89 +90 @@
+-		const auto state = std::atomic_ref<std::uint8_t>{
++		const auto state = harmosail::x86::atomic_ref<std::uint8_t>{
+@@ -94 +95 @@
+-		result.flush_serial = std::atomic_ref<std::uint64_t>{
++		result.flush_serial = harmosail::x86::atomic_ref<std::uint64_t>{
+@@ -105 +106 @@
+-		std::atomic_ref<std::uint8_t>{stamp_state}.store(
++		harmosail::x86::atomic_ref<std::uint8_t>{stamp_state}.store(
+@@ -109 +110 @@
+-		std::atomic_ref<std::uint64_t>{flush_serial}.store(
++		harmosail::x86::atomic_ref<std::uint64_t>{flush_serial}.store(
+--- a/darwin/cpu/x86_64/gadgets/translation_space.cpp
++++ b/darwin/cpu/x86_64/gadgets/translation_space.cpp
+@@ -1,0 +2 @@
++#include "host_library.hpp"
+@@ -9 +10 @@
+-#include <malloc/malloc.h>
++#include <malloc.h>
+@@ -539 +540 @@
+-	return std::atomic_ref<std::uint64_t>{entry.guest_rip}.load(
++	return harmosail::x86::atomic_ref<std::uint64_t>{entry.guest_rip}.load(
+@@ -593 +594 @@
+-		if (std::atomic_ref<const BlockLink *>{entry.link}.load(
++		if (harmosail::x86::atomic_ref<const BlockLink *>{entry.link}.load(
+@@ -599 +600 @@
+-	std::atomic_ref<std::uint8_t> replacement{site.next_replacement};
++	harmosail::x86::atomic_ref<std::uint8_t> replacement{site.next_replacement};
+@@ -619 +620 @@
+-			malloc_good_size(sizeof(TargetLinkTable))));
++			malloc_usable_size(owned.get())));
+@@ -759 +760 @@
+-				std::atomic_ref<std::uint8_t>{site->next_replacement}
++				harmosail::x86::atomic_ref<std::uint8_t>{site->next_replacement}
+--- a/darwin/cpu/x86_64/gadgets/translation_space.hpp
++++ b/darwin/cpu/x86_64/gadgets/translation_space.hpp
+@@ -21 +21 @@
+-#include <memory_resource>
++#include "host_library.hpp"
+@@ -570,2 +570,2 @@
+-	gadget_cache::BodyArena streams_{std::pmr::new_delete_resource()};
+-	gadget_cache::BodyArena sources_{std::pmr::new_delete_resource()};
++	gadget_cache::BodyArena streams_{harmosail::x86::pmr::new_delete_resource()};
++	gadget_cache::BodyArena sources_{harmosail::x86::pmr::new_delete_resource()};
+--- a/darwin/memory/domain_heap.cpp
++++ b/darwin/memory/domain_heap.cpp
+@@ -6 +5,0 @@
+-#include <TargetConditionals.h>
+@@ -9,2 +7,0 @@
+-
+-#include <mach/vm_statistics.h>
+@@ -22,4 +18,0 @@
+-#if TARGET_OS_IPHONE
+-static_assert(region_bytes == device_heap_region_bytes,
+-	"the budget of the guest's memory counts another heap region");
+-#endif
+@@ -90 +83 @@
+-	os_unfair_lock_lock(&lock_);
++	lock_.lock();
+@@ -92 +85 @@
+-	os_unfair_lock_unlock(&lock_);
++	lock_.unlock();
+@@ -96 +89 @@
+-void *HeapRegion::take(std::size_t bytes, int tag) noexcept
++void *HeapRegion::take(std::size_t bytes, int /* tag */) noexcept
+@@ -100 +93 @@
+-	os_unfair_lock_lock(&lock_);
++	lock_.lock();
+@@ -122 +115 @@
+-	os_unfair_lock_unlock(&lock_);
++	lock_.unlock();
+@@ -127 +120 @@
+-		VM_MAKE_TAG(tag), 0);
++		-1, 0);
+@@ -151 +144 @@
+-	os_unfair_lock_lock(&lock_);
++	lock_.lock();
+@@ -160 +153 @@
+-		os_unfair_lock_unlock(&lock_);
++		lock_.unlock();
+@@ -186 +179 @@
+-	os_unfair_lock_unlock(&lock_);
++	lock_.unlock();
+@@ -248 +241 @@
+-	os_unfair_lock_lock(&lock_);
++	lock_.lock();
+@@ -253 +246 @@
+-	os_unfair_lock_unlock(&lock_);
++	lock_.unlock();
+@@ -262 +255 @@
+-	os_unfair_lock_lock(&lock_);
++	lock_.lock();
+@@ -269 +262 @@
+-	os_unfair_lock_unlock(&lock_);
++	lock_.unlock();
+@@ -275 +268 @@
+-	os_unfair_lock_lock(&lock_);
++	lock_.lock();
+@@ -285 +278 @@
+-	os_unfair_lock_unlock(&lock_);
++	lock_.unlock();
+--- a/darwin/memory/domain_heap.hpp
++++ b/darwin/memory/domain_heap.hpp
+@@ -30 +30 @@
+-#include <os/lock.h>
++#include <mutex>
+@@ -102 +102 @@
+-	os_unfair_lock lock_ = OS_UNFAIR_LOCK_INIT;
++	std::mutex lock_;
+@@ -142 +142 @@
+-			os_unfair_lock_lock(&lock_);
++			lock_.lock();
+@@ -144 +144 @@
+-			os_unfair_lock_unlock(&lock_);
++			lock_.unlock();
+@@ -163 +163 @@
+-			os_unfair_lock_lock(&lock_);
++			lock_.lock();
+@@ -166 +166 @@
+-			os_unfair_lock_unlock(&lock_);
++			lock_.unlock();
+@@ -244 +244 @@
+-	os_unfair_lock lock_ = OS_UNFAIR_LOCK_INIT;
++	std::mutex lock_;
+@@ -261 +261 @@
+-class DomainAllocator final {
++class DomainAllocator {
+@@ -401 +401 @@
+-class ScratchAllocator final {
++class ScratchAllocator {
+@@ -456 +456 @@
+-		os_unfair_lock_lock(&lock_);
++		lock_.lock();
+@@ -458 +458 @@
+-		os_unfair_lock_unlock(&lock_);
++		lock_.unlock();
+@@ -463 +463 @@
+-		os_unfair_lock_lock(&lock_);
++		lock_.lock();
+@@ -466 +466 @@
+-		os_unfair_lock_unlock(&lock_);
++		lock_.unlock();
+@@ -472 +472 @@
+-		os_unfair_lock_lock(&lock_);
++		lock_.lock();
+@@ -474 +474 @@
+-		os_unfair_lock_unlock(&lock_);
++		lock_.unlock();
+@@ -480 +480 @@
+-	mutable os_unfair_lock lock_ = OS_UNFAIR_LOCK_INIT;
++	mutable std::mutex lock_;
+--- a/tests/unit/require/require.hpp
++++ b/tests/unit/require/require.hpp
+@@ -9 +9 @@
+-#include <source_location>
++#include "test_location.hpp"
+@@ -21 +21 @@
+-	const std::source_location location = std::source_location::current())
++	const harmosail::x86::source_location location = harmosail::x86::source_location::current())
+@@ -30 +30 @@
+-	const std::source_location location = std::source_location::current())
++	const harmosail::x86::source_location location = harmosail::x86::source_location::current())
+@@ -37 +37 @@
+-	const std::source_location location = std::source_location::current())
++	const harmosail::x86::source_location location = harmosail::x86::source_location::current())
+@@ -48 +48 @@
+-	const std::source_location location = std::source_location::current())
++	const harmosail::x86::source_location location = harmosail::x86::source_location::current())
+@@ -62 +62 @@
+-	const std::source_location location = std::source_location::current())
++	const harmosail::x86::source_location location = harmosail::x86::source_location::current())

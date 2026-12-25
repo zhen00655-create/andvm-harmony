@@ -1,0 +1,22 @@
+--- a/core/cpu.h
++++ b/core/cpu.h
+@@ -39 +39,4 @@
+-    u64 x[31];
++    union {
++        struct { u64 x[31]; u64 sp_el[4]; };
++        u64 el0_xsp[32];
++    };
+@@ -47,3 +49,0 @@
+-
+-    /* Banked stack pointers SP_EL0..SP_EL3 */
+-    u64 sp_el[4];
+--- a/predecode.c
++++ b/predecode.c
+@@ -14,0 +15,7 @@
++
++/* The UML decoder runs at EL0. In SP-permitting operand positions the
++ * last index aliases SP_EL0. XZR operands still use reg_x and set_x. */
++_Static_assert(__builtin_offsetof(CPU, sp_el) == __builtin_offsetof(CPU, x) + 31 * sizeof(u64),
++               "EL0 register bank must be contiguous");
++#define reg_xsp(cpu, n) ((cpu)->el0_xsp[(n)])
++#define set_xsp(cpu, n, value) ((cpu)->el0_xsp[(n)] = (value))

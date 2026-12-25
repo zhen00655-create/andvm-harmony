@@ -1,0 +1,13 @@
+--- a/tools/rootfs/starter/build-all.sh
++++ b/tools/rootfs/starter/build-all.sh
+@@ -514 +514,9 @@
+-	configure_debian_base "$root" debian root
++	as_root chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive \
++		apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
++	as_root test -s "$root/usr/share/vulkan/icd.d/virtio_icd.json"
++	as_root test -s "$root/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so"
++	as_root install -D -m 0644 "${HARMOSAIL_VENUS_PROFILE:?}" \
++		"$root/etc/profile.d/harmosail-venus.sh"
++	as_root chroot "$root" env -u VK_DRIVER_FILES -u VN_PERF /bin/sh -lc \
++		'test -r "$VK_DRIVER_FILES" && test -z "${VN_PERF+x}"'
++	configure_debian_base "$root" debian root

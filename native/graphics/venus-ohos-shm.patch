@@ -1,0 +1,31 @@
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -298,6 +298,10 @@
+    return 0;
+ }
+ 
++#ifdef __OHOS__
++#include "device_region.h"
++#endif
++
+ static bool
+ validate_resource_fd_shm(int fd, uint64_t expected_size)
+ {
+@@ -311,6 +315,10 @@
+    }
+ #endif
+ 
++#ifdef __OHOS__
++   off_t size = harmosail_device_region_size(fd);
++   return size >= 0 && (uint64_t)size >= expected_size;
++#else
+    struct stat st;
+    if (fstat(fd, &st) < 0) {
+       proxy_log("failed to fstat shm fd");
+@@ -322,5 +330,6 @@
+       return false;
+    }
+ 
++#endif
+    return true;
+ }

@@ -1,0 +1,46 @@
+--- a/cpu/arm64/gadgets/scalar_forwarding.cpp
++++ b/cpu/arm64/gadgets/scalar_forwarding.cpp
+@@ -4,0 +5,2 @@
++#include <algorithm>
++#include <limits>
+@@ -5,0 +8 @@
++#include <vector>
+@@ -11,0 +15 @@
++		: contracts_(contracts)
+@@ -12,0 +17,15 @@
++		if (contracts.empty()) return;
++		auto compare = [](const auto &a, const auto &b) {
++			return a.entries[0] < b.entries[0];
++		};
++		auto [first, last] = std::minmax_element(contracts.begin(), contracts.end(), compare);
++		first_ = first->entries[0];
++		auto span = last->entries[0] - first_;
++		// The signed bank consists of aligned A64 instructions. Preserve
++		// the sparse representation for unusually wide ELF layouts.
++		if (span <= 8 * 1024 * 1024 && contracts.size() <= UINT16_MAX) {
++			dense_.resize(span / 4 + 1);
++			for (std::size_t i = 0; i < contracts.size(); ++i)
++				dense_[(contracts[i].entries[0] - first_) / 4] = static_cast<uint16_t>(i + 1);
++			return;
++		}
+@@ -20,2 +39,12 @@
+-		const auto found = entries_.find(words[0]);
+-		if (found == entries_.end() || words.size() != 1U + found->second->operand_words)
++		const ScalarContract *contract = nullptr;
++		if (!dense_.empty()) {
++			auto offset = words[0] - first_;
++			auto index = offset / 4;
++			if (index >= dense_.size() || (offset & 3)) return {};
++			auto id = dense_[index];
++			if (id) contract = &contracts_[id - 1];
++		} else {
++			auto found = entries_.find(words[0]);
++			if (found != entries_.end()) contract = found->second;
++		}
++		if (!contract || words.size() != 1U + contract->operand_words)
+@@ -33 +61,0 @@
+-		const auto *contract = found->second;
+@@ -37,0 +66,3 @@
++	std::span<const ScalarContract> contracts_;
++	std::uintptr_t first_{};
++	std::vector<std::uint16_t> dense_;

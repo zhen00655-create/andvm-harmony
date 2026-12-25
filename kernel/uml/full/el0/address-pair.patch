@@ -1,0 +1,23 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -1001 +1001,19 @@
+-    set_x(c, e->rd, (current & ~0xfffULL) + e->imm); NEXT;
++    {
++        u64 base = (current & ~4095ULL) + e->imm;
++        set_x(c, e->rd, base);
++        // Fuse the common PC-relative address materialization. Read the
++        // second live word only on this executable page and within budget.
++        if (budget > 1 && (pc & 4095) && e->rd != 31) {
++            u32 add;
++            __builtin_memcpy(&add, instruction + 4, sizeof(add));
++            if ((add & 0xffc00000U) == 0x91000000U && ((add >> 5) & 31) == e->rd) {
++                set_xsp(c, add & 31, base + ((add >> 10) & 4095));
++                current = pc;
++                pc += 4;
++                instruction += 4;
++                ++e;
++                --budget;
++            }
++        }
++        NEXT;
++    }

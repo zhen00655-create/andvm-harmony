@@ -1,0 +1,23 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -1322,19 +1322 @@
+-#define NEXT_LOADED() do { \
+-        if (!*event && e->rd != 31 && budget > 2 && (current & 4095) <= 4084) { \
+-            u32 compare, branch; \
+-            __builtin_memcpy(&compare, instruction + 4, 4); \
+-            __builtin_memcpy(&branch, instruction + 8, 4); \
+-            if ((compare & 0x7f80001fu) == 0x7100001fu && \
+-                ((compare >> 5) & 31) == e->rd && (branch & 0xff000010u) == 0x54000000u) { \
+-                u64 imm = (compare >> 10) & 4095; \
+-                if (compare & (1u << 22)) imm <<= 12; \
+-                pd_awc(reg_x(c, e->rd), ~imm, 1, compare >> 31, &c->nzcv); \
+-                current = pc + 4; \
+-                s64 delta = ((s32)(branch << 8) >> 13) * (s64)4; \
+-                pc = current + (pd_condition(c->nzcv, branch & 15) ? (u64)delta : 4); \
+-                budget -= 2; \
+-                NEXT_TARGET; \
+-            } \
+-        } \
+-        NEXT; \
+-    } while (0)
++#define NEXT_LOADED() NEXT

@@ -1,0 +1,21 @@
+--- a/file.c
++++ b/file.c
+@@ -51,0 +52,3 @@
++	int image_fd = harmosail_disk_for_path(path);
++	if (image_fd >= 0)
++		return os_stat_fd(image_fd, buffer);
+@@ -441,12 +444,2 @@
+-#ifdef F_PUNCHHOLE
+-	struct fpunchhole punch = {
+-		.fp_offset = (off_t)offset,
+-		.fp_length = (off_t)length,
+-	};
+-	return darwin_uml_fcntl(fd, F_PUNCHHOLE, (long)&punch) < 0 ? -errno : 0;
+-#else
+-	(void)fd;
+-	(void)offset;
+-	(void)length;
+-	return -EOPNOTSUPP;
+-#endif
++	return fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
++			 (off_t)offset, length) < 0 ? -errno : 0;

@@ -1,0 +1,13 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -786,0 +787,4 @@
++#ifdef HARMOSAIL_COUNT_DISPATCH
++    extern void harmosail_count_legacy(unsigned);
++    const unsigned starting_budget = budget;
++#endif
+@@ -1650,0 +1655,5 @@
++#ifdef HARMOSAIL_COUNT_DISPATCH
++    // Includes faulting data operations that reached their dispatch tail.
++    // Taken hot-loop handoffs have consumed their branch slot here too.
++    harmosail_count_legacy(starting_budget - budget);
++#endif

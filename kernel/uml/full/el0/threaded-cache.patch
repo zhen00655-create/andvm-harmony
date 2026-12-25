@@ -1,0 +1,35 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -783,0 +784,16 @@
++    /* One word always decodes to the same operands regardless of address.
++     * Only a label from the signed opcode table can supply the offset.
++     * A zero-initialized entry decodes UDF #0 to the generic handler. */
++    static _Thread_local PDEnt by_word[8192];
++#define ENTER_DECODED() do { \
++        if (UNLIKELY(e->insn != insn)) { \
++            PDEnt *shared = &by_word[(insn * 2654435761u) >> 19]; \
++            if (shared->insn != insn) { \
++                pd_fill(shared, insn); \
++                shared->target_offset = (const char *)pd_tab[shared->op] - (const char *)&&L_GENERIC; \
++            } \
++            *e = *shared; \
++        } \
++        goto *((const char *)&&L_GENERIC + e->target_offset); \
++    } while (0)
++
+@@ -800,2 +816 @@
+-        if (UNLIKELY(e->insn != insn)) pd_fill(e, insn); \
+-        goto *pd_tab[e->op]; \
++        ENTER_DECODED(); \
+@@ -813,2 +828 @@
+-    if (UNLIKELY(e->insn != insn)) pd_fill(e, insn);
+-    goto *pd_tab[e->op];
++    ENTER_DECODED();
+@@ -1578,0 +1593 @@
++#undef ENTER_DECODED
+--- a/predecode.h
++++ b/predecode.h
+@@ -24,0 +25 @@
++#include <stddef.h>
+@@ -38,0 +40 @@
++    ptrdiff_t target_offset; /* relative to the signed generic handler */

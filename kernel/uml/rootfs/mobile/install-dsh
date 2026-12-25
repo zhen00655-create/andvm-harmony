@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+prefix="$HOME/.local/share/harmosail/harness"
+mkdir -p "$prefix" "$HOME/.local/bin"
+cp /run/harmosail/dsh/package.json /run/harmosail/dsh/package-lock.json "$prefix/"
+npm ci --prefix "$prefix" --no-audit --no-fund
+# Keep the user's system Node and other globally installed tools unchanged.
+cat > "$HOME/.local/bin/dsh" <<'WRAPPER'
+#!/bin/sh
+exec node "$HOME/.local/share/harmosail/harness/node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"
+WRAPPER
+chmod 755 "$HOME/.local/bin/dsh"
+printf 'Installed. Run ~/.local/bin/dsh web --no-open --host 10.0.2.15 --port 8080 --public-url http://127.0.0.1:8080 --trusted-host 127.0.0.1:8080\n'

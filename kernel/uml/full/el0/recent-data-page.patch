@@ -1,0 +1,43 @@
+--- a/execute.c
++++ b/execute.c
+@@ -49,0 +50,4 @@
++struct recent_data_page {
++	u64 base;
++	unsigned char *host;
++};
+@@ -54,0 +59 @@
++	struct recent_data_page recent[2];
+@@ -139,3 +144,17 @@
+-/* A single unsigned distance test checks the cached translation and that
+- * the entire access fits on its page. A tagged pointer misses here and the
+- * slow path normalizes it before walking the page tables. */
++/* Each read/write slot belongs to this single entry from Linux. Only an
++ * independently validated hit on the current translation epoch may fill it.
++ * A cross-page access keeps the ordinary fault and partial-store ordering. */
++static inline unsigned char *recent_data_address(struct el0_dispatch *d, u64 va,
++                                                  unsigned size, int access)
++{
++    struct recent_data_page *recent = &d->recent[access];
++    u64 offset = va - recent->base;
++    if (recent->host && offset <= 4096 - size) return recent->host + offset;
++    struct page_translation *entry = translation(d, va, access);
++    offset = va - entry->guest_base;
++    if (entry->epoch != d->epoch || offset > 4096 - size) return NULL;
++    recent->base = entry->guest_base;
++    recent->host = entry->host_page;
++    return entry->host_page + offset;
++}
++
+@@ -145,4 +164,2 @@
+-	struct page_translation *entry = translation(d, va, access);
+-	u64 offset = va - entry->guest_base;
+-	if (__builtin_expect(offset <= 4096 - size && entry->epoch == d->epoch, 1)) {
+-		unsigned char *p = entry->host_page + offset;
++	unsigned char *p = recent_data_address(d, va, size, access);
++	if (__builtin_expect(p != NULL, 1)) {
+@@ -171,4 +188 @@
+-	struct el0_dispatch *d = dispatch(cpu);
+-	struct page_translation *entry = translation(d, va, access);
+-	u64 offset = va - entry->guest_base;
+-	return entry->epoch == d->epoch && offset <= 4096 - bytes ? entry->host_page + offset : NULL;
++	return recent_data_address(dispatch(cpu), va, bytes, access);

@@ -1,0 +1,7 @@
+--- a/execute.c
++++ b/execute.c
+@@ -369 +369,3 @@
+-		budget = reason == HARMOSAIL_BLOCK_COLD ? HARMOSAIL_COLD_SLICE : 1;
++		/* Let the baseline decoder continue through a short unsupported
++		 * sequence. Synchronous traps and syscalls still end this slice. */
++		budget = reason == HARMOSAIL_BLOCK_COLD ? HARMOSAIL_COLD_SLICE : 32;

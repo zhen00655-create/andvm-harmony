@@ -1,0 +1,24 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -811,2 +811,2 @@
+-#define DISPATCH_NEXT(linear) do { \
+-        if (UNLIKELY(*event || --budget == 0 || c->halted)) goto leave; \
++#define DISPATCH_NEXT(linear, may_trap) do { \
++        if (UNLIKELY(--budget == 0 || ((may_trap) && (*event || c->halted)))) goto leave; \
+@@ -827,2 +827,2 @@
+-#define NEXT DISPATCH_NEXT(true)
+-#define NEXT_TARGET DISPATCH_NEXT(false)
++#define NEXT DISPATCH_NEXT(true, true)
++#define NEXT_TARGET DISPATCH_NEXT(false, true)
+@@ -849,0 +850,6 @@
++/* Integer and branch handlers only update registers. A target fetch
++ * still validates execute access and stops immediately on a fault. */
++#undef NEXT
++#undef NEXT_TARGET
++#define NEXT DISPATCH_NEXT(true, false)
++#define NEXT_TARGET DISPATCH_NEXT(false, false)
+@@ -1313,0 +1320,4 @@
++#undef NEXT
++#undef NEXT_TARGET
++#define NEXT DISPATCH_NEXT(true, true)
++#define NEXT_TARGET DISPATCH_NEXT(false, true)

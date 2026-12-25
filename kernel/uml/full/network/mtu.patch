@@ -1,0 +1,13 @@
+--- a/src/if.h
++++ b/src/if.h
+@@ -13,7 +13,9 @@
+ 
+ #define IF_MTU_DEFAULT 1500
+ #define IF_MTU_MIN 68
+-#define IF_MTU_MAX 65521
++/* HarmoSail always opens its Ethernet link at the default MTU. if_encap uses
++ * this upper bound for a buffer on the calling UML task's kernel stack. */
++#define IF_MTU_MAX IF_MTU_DEFAULT
+ #define IF_MRU_DEFAULT 1500
+ #define IF_MRU_MIN 68
+ #define IF_MRU_MAX 65521

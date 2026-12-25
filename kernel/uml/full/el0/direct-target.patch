@@ -1,0 +1,25 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -800,3 +800,7 @@
+-    /* One word always decodes to the same operands regardless of address.
+-     * Only a label from the signed opcode table can supply the offset.
+-     * A zero-initialized entry decodes UDF #0 to the generic handler. */
++    /* This TLS table belongs to one carrier. Before its first dispatch,
++     * UDF #0 slots must already point to the signed generic handler. */
++    static _Thread_local PDEnt *initialized;
++    if (UNLIKELY(initialized != entries)) {
++        for (unsigned i = 0; i < PD_SIZE; ++i) entries[i].target = pd_tab[entries[i].op];
++        initialized = entries;
++    }
+@@ -809 +812,0 @@
+-                shared->target_offset = (const char *)pd_tab[shared->op] - (const char *)&&L_GENERIC; \
+@@ -811,0 +815 @@
++            e->target = pd_tab[e->op]; \
+@@ -813 +817 @@
+-        goto *((const char *)&&L_GENERIC + e->target_offset); \
++        goto *e->target; \
+--- a/predecode.h
++++ b/predecode.h
+@@ -40 +40 @@
+-    ptrdiff_t target_offset; /* relative to the signed generic handler */
++    const void *target; /* copied only from the signed handler table */

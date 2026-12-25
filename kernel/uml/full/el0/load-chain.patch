@@ -1,0 +1,67 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -15,0 +16,6 @@
++#ifdef HARMOSAIL_REUSE_LOAD_PAGE
++extern bool harmosail_read64_page(CPU *, u64, u64 *, const u8 **);
++#endif
++#ifdef HARMOSAIL_OBSERVE_LOAD_CHAINS
++extern void harmosail_observe_load_chain(unsigned path, unsigned dependent);
++#endif
+@@ -1349 +1355,39 @@
+-        if (mem_read(c, va, 8, &v)) set_x(c, e->rd, v);
++#ifdef HARMOSAIL_REUSE_LOAD_PAGE
++        const u8 *page = NULL;
++        if (!harmosail_read64_page(c, va, &v, &page)) NEXT;
++#else
++        if (!mem_read(c, va, 8, &v)) NEXT;
++#endif
++        set_x(c, e->rd, v);
++        if (budget > 1 && (pc & 4095) && !*event && !c->halted) {
++            u32 live;
++            __builtin_memcpy(&live, instruction + 4, sizeof(live));
++            PDEnt *next = e + 1;
++            if (next->op == PD_LDR64U && next->insn == live) {
++                /* The successor can read the first result as its own base. */
++                u64 address = reg_xsp(c, next->rn) + next->imm;
++#ifdef HARMOSAIL_OBSERVE_LOAD_CHAINS
++                unsigned dependent = e->rd != 31 && e->rd == next->rn;
++                unsigned path = 0; /* ordinary translation */
++#endif
++                current = pc;
++                pc += 4;
++                --budget;
++                instruction += 4;
++                e = next;
++#ifdef HARMOSAIL_REUSE_LOAD_PAGE
++                unsigned offset = address & 4095;
++                if (page && (address ^ va) < 4096 && offset <= 4088) {
++                    __builtin_memcpy(&v, page + offset, sizeof(v));
++#ifdef HARMOSAIL_OBSERVE_LOAD_CHAINS
++                    path = 1; /* same permitted page, entire word fits */
++#endif
++                } else
++#endif
++                if (!mem_read(c, address, 8, &v)) NEXT;
++                set_x(c, e->rd, v);
++#ifdef HARMOSAIL_OBSERVE_LOAD_CHAINS
++                harmosail_observe_load_chain(path, dependent);
++#endif
++            }
++        }
+--- a/execute.c
++++ b/execute.c
+@@ -175,0 +176,14 @@
++/* The returned page is used only by the second adjacent scalar read in
++ * this uninterrupted decoder handler, before any store or kernel entry. */
++__attribute__((always_inline)) bool harmosail_read64_page(CPU *cpu, u64 va, u64 *value, const u8 **page)
++{
++    const u8 *p = cached_pair(cpu, va, 8, ACC_READ);
++    if (p) {
++        *page = p - (va & 4095);
++        memcpy(value, p, 8);
++        return true;
++    }
++    *page = NULL;
++    return transfer(dispatch(cpu), va, value, 8, ACC_READ);
++}
++

@@ -1,0 +1,10 @@
+diff --git a/arch/um/kernel/skas/Makefile b/arch/um/kernel/skas/Makefile
+--- a/arch/um/kernel/skas/Makefile
++++ b/arch/um/kernel/skas/Makefile
+@@ -5,5 +5,5 @@
+ #
+ 
+-ifeq ($(UML_HOST_OS),Darwin)
++ifneq ($(filter Darwin Harmony,$(UML_HOST_OS)),)
+ obj-y := mmu_darwin.o process.o syscall.o uaccess.o
+ else

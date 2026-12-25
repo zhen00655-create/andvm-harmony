@@ -1,0 +1,525 @@
+diff --git a/meson.build b/meson.build
+index eadee66..fb14936 100644
+--- a/meson.build
++++ b/meson.build
+@@ -567,7 +567,7 @@ if with_unstable_apis
+ endif
+
+ subdir('src')
+-if with_vrend and not with_host_windows
++if with_vrend and not with_host_windows and cc.get_define('__OHOS__') == ''
+    subdir('vtest')
+ endif
+
+diff --git a/src/proxy/proxy_context.c b/src/proxy/proxy_context.c
+index e148c82..91fa4ac 100644
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -397,6 +397,17 @@ proxy_context_get_blob(struct virgl_context *base,
+       reply_fd_valid = true;
+       break;
+    case VIRGL_RESOURCE_FD_SHM:
++#ifdef __OHOS__
++      /* A renderer-published native allocation owns a pinned data descriptor
++       * and a fixed extent. A regular file alone is never a backing store. */
++      if (harmosail_gpu_region_lookup) {
++         off_t extent = harmosail_gpu_region_lookup(reply_fd, NULL);
++         if (extent >= 0) {
++            reply_fd_valid = blob_size <= (uint64_t)extent;
++            break;
++         }
++      }
++#endif
+       /* validate the seals and size here */
+       reply_fd_valid = !add_required_seals_to_fd(reply_fd) &&
+                        validate_resource_fd_shm(reply_fd, blob_size);
+diff --git a/src/venus/vkr_buffer.c b/src/venus/vkr_buffer.c
+index 7c457c8..a994554 100644
+--- a/src/venus/vkr_buffer.c
++++ b/src/venus/vkr_buffer.c
+@@ -8,6 +8,37 @@
+ #include "vkr_buffer_gen.h"
+ #include "vkr_physical_device.h"
+
++/* Ordinary buffers can bind renderer-exported coherent memory only when
++ * their actual usage supports an export without a dedicated allocation. */
++static bool
++vkr_buffer_native_info(struct vkr_device *dev, VkBufferCreateInfo *info,
++                       VkExternalMemoryBufferCreateInfo *external)
++{
++   if (!dev->physical_device->ohos_native_buffers ||
++       vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO) ||
++       (info->flags & (VK_BUFFER_CREATE_PROTECTED_BIT | VK_BUFFER_CREATE_SPARSE_BINDING_BIT)))
++      return false;
++   VkPhysicalDeviceExternalBufferInfo query = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
++      .usage = info->usage,
++      .flags = info->flags,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OH_NATIVE_BUFFER_BIT_OHOS,
++   };
++   VkExternalBufferProperties props = { .sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES };
++   dev->physical_device->proc_table.GetPhysicalDeviceExternalBufferProperties(
++      dev->physical_device->base.handle.physical_device, &query, &props);
++   VkExternalMemoryFeatureFlags features = props.externalMemoryProperties.externalMemoryFeatures;
++   if (!(features & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ||
++       (features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT))
++      return false;
++   *external = (VkExternalMemoryBufferCreateInfo){
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
++      .pNext = info->pNext, .handleTypes = query.handleType
++   };
++   info->pNext = external;
++   return true;
++}
++
+ static void
+ vkr_dispatch_vkCreateBuffer(struct vn_dispatch_context *dispatch,
+                             struct vn_command_vkCreateBuffer *args)
+@@ -37,7 +68,12 @@ vkr_dispatch_vkCreateBuffer(struct vn_dispatch_context *dispatch,
+     * vkr_physical_device_init_memory_properties as well.
+     */
+
+-   vkr_buffer_create_and_add(dispatch->data, args);
++   VkBufferCreateInfo info = *args->pCreateInfo;
++   VkExternalMemoryBufferCreateInfo external;
++   bool native = vkr_buffer_native_info(vkr_device_from_handle(args->device), &info, &external);
++   args->pCreateInfo = &info;
++   struct vkr_buffer *buffer = vkr_buffer_create_and_add(dispatch->data, args);
++   if (buffer) buffer->native_buffer = native;
+ }
+
+ static void
+@@ -58,11 +94,13 @@ vkr_dispatch_vkGetBufferMemoryRequirements(
+    if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->buffer))
+       return;
+
++   bool visible = !dev->physical_device->ohos_native_buffers ||
++                  vkr_buffer_from_handle(args->buffer)->native_buffer;
+    vn_replace_vkGetBufferMemoryRequirements_args_handle(args);
+    vk->GetBufferMemoryRequirements(args->device, args->buffer, args->pMemoryRequirements);
+    args->pMemoryRequirements->memoryTypeBits =
+       vkr_physical_device_get_guest_memory_type_bits(
+-         dev->physical_device, args->pMemoryRequirements->memoryTypeBits, true);
++         dev->physical_device, args->pMemoryRequirements->memoryTypeBits, visible);
+ }
+
+ static void
+@@ -76,12 +114,14 @@ vkr_dispatch_vkGetBufferMemoryRequirements2(
+    if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pInfo->buffer))
+       return;
+
++   bool visible = !dev->physical_device->ohos_native_buffers ||
++                  vkr_buffer_from_handle(args->pInfo->buffer)->native_buffer;
+    vn_replace_vkGetBufferMemoryRequirements2_args_handle(args);
+    vk->GetBufferMemoryRequirements2(args->device, args->pInfo, args->pMemoryRequirements);
+    args->pMemoryRequirements->memoryRequirements.memoryTypeBits =
+       vkr_physical_device_get_guest_memory_type_bits(
+          dev->physical_device,
+-         args->pMemoryRequirements->memoryRequirements.memoryTypeBits, true);
++         args->pMemoryRequirements->memoryRequirements.memoryTypeBits, visible);
+ }
+
+ /* The guest's bind commands are asynchronous and always report success, so a
+@@ -179,13 +219,19 @@ vkr_dispatch_vkGetDeviceBufferMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+
++   VkDeviceBufferMemoryRequirements req = *args->pInfo;
++   VkBufferCreateInfo info = *req.pCreateInfo;
++   VkExternalMemoryBufferCreateInfo external;
++   bool visible = !dev->physical_device->ohos_native_buffers || vkr_buffer_native_info(dev, &info, &external);
++   req.pCreateInfo = &info;
++   args->pInfo = &req;
+    vn_replace_vkGetDeviceBufferMemoryRequirements_args_handle(args);
+    vk->GetDeviceBufferMemoryRequirements(args->device, args->pInfo,
+                                          args->pMemoryRequirements);
+    args->pMemoryRequirements->memoryRequirements.memoryTypeBits =
+       vkr_physical_device_get_guest_memory_type_bits(
+          dev->physical_device,
+-         args->pMemoryRequirements->memoryRequirements.memoryTypeBits, true);
++         args->pMemoryRequirements->memoryRequirements.memoryTypeBits, visible);
+ }
+
+ void
+diff --git a/src/venus/vkr_buffer.h b/src/venus/vkr_buffer.h
+index d1575b5..0d77f58 100644
+--- a/src/venus/vkr_buffer.h
++++ b/src/venus/vkr_buffer.h
+@@ -10,6 +10,7 @@
+
+ struct vkr_buffer {
+    struct vkr_object base;
++   bool native_buffer;
+ };
+ VKR_DEFINE_OBJECT_CAST(buffer, VK_OBJECT_TYPE_BUFFER, VkBuffer)
+
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index 7058800..d721115 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -4,6 +4,9 @@
+  */
+
+ #include "vkr_context.h"
++#ifdef __OHOS__
++#include "device_region.h"
++#endif
+
+ #include <sys/mman.h>
+ #include <sys/types.h>
+@@ -357,7 +360,11 @@ vkr_context_import_resource_from_shm(struct vkr_context *ctx,
+    /* The caller retains ownership of fd.  The mapping has its own lifetime
+     * and remains valid after the render-server request descriptor is closed.
+     */
++#ifdef __OHOS__
++   void *mmap_ptr = harmosail_device_region_map(NULL, blob_size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
++#else
+    void *mmap_ptr = mmap(NULL, blob_size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
++#endif
+    if (mmap_ptr == MAP_FAILED) {
+       virgl_resource_native_release(native_resource_id);
+       return false;
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index 6b55287..da45a19 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -185,6 +185,7 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+    /* append extensions for our own use */
+    const char **exts = NULL;
+    uint32_t ext_count = args->pCreateInfo->enabledExtensionCount;
++   ext_count += physical_dev->ohos_native_buffers;
+    ext_count += physical_dev->EXT_external_memory_host;
+    ext_count += physical_dev->EXT_external_memory_metal;
+    ext_count += physical_dev->EXT_metal_objects;
+@@ -203,6 +204,8 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+       for (uint32_t i = 0; i < args->pCreateInfo->enabledExtensionCount; i++)
+          exts[ext_count++] = args->pCreateInfo->ppEnabledExtensionNames[i];
+
++      if (physical_dev->ohos_native_buffers)
++         exts[ext_count++] = "VK_OHOS_external_memory";
+       if (physical_dev->EXT_external_memory_host)
+          exts[ext_count++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
+       if (physical_dev->EXT_external_memory_metal)
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index e0ba914..2bd1325 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -11,6 +11,12 @@
+ #include <vn_protocol_renderer_transport.h>
+
+ #include "vkr_device_memory_gen.h"
++#ifdef __OHOS__
++#include <vulkan/vulkan_ohos.h>
++#include <native_buffer/native_buffer.h>
++#include <native_window/external_window.h>
++#include "device_region.h"
++#endif
+ #include "virgl_host_memory.h"
+ #include "vkr_physical_device.h"
+
+@@ -447,7 +453,22 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+       ((property_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) || might_export) &&
+       !export_metal_heap;
+
+-   if (force_host_import) {
++   bool ohos_export = physical_dev->ohos_native_buffers &&
++      (physical_dev->host_visible_memory_type_bits & (1u << guest_mem_type_index));
++   if (ohos_export && !res_info) {
++      const VkDeviceSize size = alloc_info->allocationSize;
++      if (export_info || !size || size > (128ull << 20)) {
++         args->ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         return;
++      }
++      local_export_info = (VkExportMemoryAllocateInfo) {
++         .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
++         .pNext = alloc_info->pNext,
++         .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OH_NATIVE_BUFFER_BIT_OHOS,
++      };
++      alloc_info->pNext = &local_export_info;
++      alloc_info->allocationSize = align64(size, 16384);
++   } else if (force_host_import) {
+       if (export_info) {
+          /* HOST_ALLOCATION is an import-only native handle.  The SHM fd is
+           * exported by virtio-gpu, not by the native Vulkan implementation.
+@@ -623,6 +644,8 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+    mem->host_shm = host_shm;
+    mem->host_mapping = host_mapping;
+    mem->metal_heap_exportable = export_metal_heap;
++   mem->ohos_exportable = ohos_export && !res_info;
++   mem->ohos_token = -1;
+    mem->metal_heap_fd = -1;
+    mem->native_resource_id = imported_native_resource_id;
+    mem->allocation_size = alloc_info->allocationSize;
+@@ -807,6 +830,12 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
+       mem->accounted_size = 0;
+    }
+    virgl_resource_native_release(mem->native_resource_id);
++#ifdef __OHOS__
++   if (mem->ohos_token >= 0) {
++      harmosail_gpu_region_release(mem->ohos_token);
++      close(mem->ohos_token);
++   }
++#endif
+    if (mem->metal_heap_fd >= 0)
+       close(mem->metal_heap_fd);
+    virgl_host_shm_free(mem->host_shm);
+@@ -867,6 +896,35 @@ vkr_device_memory_prepare_metal_heap_export(struct vkr_device_memory *mem)
+    return true;
+ }
+
++#ifdef __OHOS__
++static int
++vkr_export_native_buffer(struct vkr_device_memory *mem)
++{
++   struct vkr_device *dev = mem->device;
++   VkDevice device = dev->base.handle.device;
++   PFN_vkGetMemoryNativeBufferOHOS get = (PFN_vkGetMemoryNativeBufferOHOS)
++      dev->physical_device->proc_table.GetDeviceProcAddr(device, "vkGetMemoryNativeBufferOHOS");
++   VkMemoryGetNativeBufferInfoOHOS info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_GET_NATIVE_BUFFER_INFO_OHOS,
++      .memory = mem->base.handle.device_memory,
++   };
++   OH_NativeBuffer *native = NULL;
++   if (!get || get(device, &info, &native) != VK_SUCCESS || !native)
++      return -1;
++   OHNativeWindowBuffer *window = OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer(native);
++   int token = -1;
++   if (window) {
++      const BufferHandle *handle = OH_NativeWindow_GetBufferHandleFromNative(window);
++      if (handle && handle->fd >= 0 && handle->size > 0 &&
++          (uint64_t)handle->size >= mem->allocation_size)
++         token = harmosail_gpu_region_publish(handle->fd, mem->allocation_size);
++      OH_NativeWindow_DestroyNativeWindowBuffer(window);
++   }
++   OH_NativeBuffer_Unreference(native);
++   return token;
++}
++#endif
++
+ bool
+ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+                               uint64_t blob_size,
+@@ -898,6 +956,19 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+                                       : VIRGL_RENDERER_MAP_CACHE_WC;
+    }
+
++#ifdef __OHOS__
++   if (mem->ohos_exportable) {
++      if (blob_size > mem->allocation_size || (blob_flags & VIRGL_RENDERER_BLOB_FLAG_USE_CROSS_DEVICE))
++         return false;
++      if (mem->ohos_token < 0)
++         mem->ohos_token = vkr_export_native_buffer(mem);
++      int fd = mem->ohos_token >= 0 ? os_dupfd_cloexec(mem->ohos_token) : -1;
++      if (fd < 0) return false;
++      *out_blob = (struct virgl_context_blob){ .type = VIRGL_RESOURCE_FD_SHM, .u.fd = fd, .map_info = map_info };
++      mem->exported = true;
++      return true;
++   }
++#endif
+    if (mem->host_shm && mem->host_shm->fd >= 0) {
+       /* The resource maps blob_size bytes of this file, and a blob the file
+        * does not cover faults the host on the first access past its end.
+diff --git a/src/venus/vkr_device_memory.h b/src/venus/vkr_device_memory.h
+index e8e9b8d..dd7763e 100644
+--- a/src/venus/vkr_device_memory.h
++++ b/src/venus/vkr_device_memory.h
+@@ -36,6 +36,8 @@ struct vkr_device_memory {
+
+    /* Renderer-private MTLHeap export retained by the fd identity registry. */
+    bool metal_heap_exportable;
++   bool ohos_exportable;
++   int ohos_token;
+    int metal_heap_fd;
+    uint64_t native_resource_id;
+
+diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
+index 490e97e..082fba9 100644
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -189,7 +189,7 @@ vkr_dispatch_vkGetImageMemoryRequirements(
+    args->pMemoryRequirements->memoryTypeBits =
+       vkr_physical_device_get_guest_memory_type_bits(
+          dev->physical_device, args->pMemoryRequirements->memoryTypeBits,
+-         image->tiling == VK_IMAGE_TILING_LINEAR);
++         !dev->physical_device->ohos_native_buffers && image->tiling == VK_IMAGE_TILING_LINEAR);
+ }
+
+ static void
+@@ -210,7 +210,7 @@ vkr_dispatch_vkGetImageMemoryRequirements2(
+       vkr_physical_device_get_guest_memory_type_bits(
+          dev->physical_device,
+          args->pMemoryRequirements->memoryRequirements.memoryTypeBits,
+-         image->tiling == VK_IMAGE_TILING_LINEAR);
++         !dev->physical_device->ohos_native_buffers && image->tiling == VK_IMAGE_TILING_LINEAR);
+ }
+
+ static void
+@@ -469,7 +469,7 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+    args->pMemoryRequirements->memoryRequirements.memoryTypeBits =
+       vkr_physical_device_get_guest_memory_type_bits(
+          dev->physical_device,
+-         args->pMemoryRequirements->memoryRequirements.memoryTypeBits, linear);
++         args->pMemoryRequirements->memoryRequirements.memoryTypeBits, !dev->physical_device->ohos_native_buffers && linear);
+ }
+
+ static void
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index b99d4c5..276b776 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -4,6 +4,9 @@
+  */
+
+ #include "vkr_physical_device.h"
++#ifdef __OHOS__
++#include "device_region.h"
++#endif
+
+ #include <vn_protocol_renderer_device.h>
+
+@@ -186,6 +189,33 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
+     * second virtual type keeps those images on native device memory while
+     * retaining zero-copy host-visible allocations for buffers.
+     */
++   if (physical_dev->ohos_native_buffers) {
++      VkPhysicalDeviceMemoryProperties *props = &physical_dev->memory_properties;
++      const uint32_t count = props->memoryTypeCount;
++      uint32_t visible = 0;
++      for (uint32_t i = 0; i < count; i++)
++         if (props->memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) visible++;
++      if (!visible || visible > VK_MAX_MEMORY_TYPES - count)
++         physical_dev->ohos_native_buffers = false;
++   }
++   if (physical_dev->ohos_native_buffers) {
++      VkPhysicalDeviceMemoryProperties *props = &physical_dev->memory_properties;
++      const uint32_t count = props->memoryTypeCount;
++      for (uint32_t i = 0; i < count; i++) {
++         VkMemoryType original = props->memoryTypes[i];
++         if (!(original.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
++            continue;
++         props->memoryTypes[i].propertyFlags &= ~(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
++         if (!(original.propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
++            continue;
++         uint32_t type = props->memoryTypeCount++;
++         props->memoryTypes[type] = original;
++         physical_dev->memory_type_guest_to_host[type] = i;
++         physical_dev->host_visible_memory_type_bits |= 1u << type;
++      }
++      physical_dev->separate_external_host_memory = true;
++   }
+    if (physical_dev->EXT_external_memory_host &&
+        physical_dev->memory_properties.memoryTypeCount == 1) {
+       const VkMemoryType host_type =
+@@ -415,6 +445,10 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+          physical_dev->EXT_external_memory_dma_buf = true;
+       else if (!strcmp(props->extensionName, "VK_KHR_external_fence_fd"))
+          physical_dev->KHR_external_fence_fd = true;
++#ifdef __OHOS__
++      else if (!strcmp(props->extensionName, "VK_OHOS_external_memory"))
++         physical_dev->ohos_native_buffers = harmosail_gpu_regions_ready && harmosail_gpu_regions_ready();
++#endif
+       else if (!strcmp(props->extensionName, "VK_EXT_external_memory_host"))
+          physical_dev->EXT_external_memory_host = true;
+       else if (!strcmp(props->extensionName, "VK_EXT_external_memory_metal"))
+diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+index a9c919d..ec06dd7 100644
+--- a/src/venus/vkr_physical_device.h
++++ b/src/venus/vkr_physical_device.h
+@@ -28,6 +28,7 @@ struct vkr_physical_device {
+    bool KHR_external_fence_fd;
+    bool KHR_external_semaphore_fd;
+
++   bool ohos_native_buffers;
+    bool EXT_external_memory_host;
+    VkDeviceSize min_imported_host_pointer_alignment;
+    bool EXT_external_memory_metal;
+diff --git a/src/virgl_resource.c b/src/virgl_resource.c
+index e555eda..1d3b1a1 100644
+--- a/src/virgl_resource.c
++++ b/src/virgl_resource.c
+@@ -39,6 +39,9 @@
+ #include "util/u_pointer.h"
+ #include "virgl_util.h"
+ #include "virgl_context.h"
++#ifdef __OHOS__
++#include "device_region.h"
++#endif
+
+ #ifdef ENABLE_METAL
+ #include "virgl_metal.h"
+@@ -376,6 +379,10 @@ virgl_resource_destroy_func(void *val)
+
+    if (res->pipe_resource)
+       pipe_callbacks.unref(res->pipe_resource, pipe_callbacks.data);
++#ifdef __OHOS__
++   if (res->fd_type == VIRGL_RESOURCE_FD_SHM && harmosail_gpu_region_release)
++      harmosail_gpu_region_release(res->fd);
++#endif
+    if ((res->fd_type != VIRGL_RESOURCE_FD_INVALID) &&
+        (res->fd_type != VIRGL_RESOURCE_OPAQUE_HANDLE))
+       close(res->fd);
+@@ -482,6 +489,10 @@ virgl_resource_create_from_fd(uint32_t res_id,
+    res->fd_type = fd_type;
+    /* take ownership */
+    res->fd = fd;
++#ifdef __OHOS__
++   if (fd_type == VIRGL_RESOURCE_FD_SHM && harmosail_gpu_region_retain)
++      harmosail_gpu_region_retain(fd);
++#endif
+    res->native_resource_id =
+       virgl_resource_native_acquire(fd, NULL, NULL);
+
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index c5446b2..14d10bd 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -59,6 +59,9 @@
+
+ #include "virgl_metal.h"
+ #include "virglrenderer.h"
++#ifdef __OHOS__
++#include "device_region.h"
++#endif
+ #include "virtgpu_drm.h"
+
+ #include "virgl_context.h"
+@@ -1427,6 +1430,19 @@ int virgl_renderer_resource_create_blob(const struct virgl_renderer_resource_cre
+
+    return 0;
+ }
++static void *
++virgl_map_resource_fd(enum virgl_resource_fd_type type, void *address,
++                      size_t size, int flags, int fd)
++{
++#ifdef __OHOS__
++   if (type == VIRGL_RESOURCE_FD_SHM)
++      return harmosail_device_region_map(address, size, PROT_READ | PROT_WRITE, flags, fd, 0);
++#else
++   (void)type;
++#endif
++   return mmap(address, size, PROT_READ | PROT_WRITE, flags, fd, 0);
++}
++
+
+ int virgl_renderer_resource_map(uint32_t res_handle, void **out_map, uint64_t *out_size)
+ {
+@@ -1468,7 +1484,7 @@ int virgl_renderer_resource_map(uint32_t res_handle, void **out_map, uint64_t *o
+       switch (export_fd_type) {
+       case VIRGL_RESOURCE_FD_DMABUF:
+       case VIRGL_RESOURCE_FD_SHM:
+-         map = mmap(NULL, res->map_size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
++         map = virgl_map_resource_fd(export_fd_type, NULL, res->map_size, MAP_SHARED, fd);
+          map_size = res->map_size;
+          break;
+       case VIRGL_RESOURCE_FD_OPAQUE:
+@@ -1525,8 +1541,7 @@ int virgl_renderer_resource_map_fixed(uint32_t res_handle, void *addr)
+    switch (export_fd_type) {
+       case VIRGL_RESOURCE_FD_DMABUF:
+       case VIRGL_RESOURCE_FD_SHM:
+-         map = mmap(addr, res->map_size, PROT_WRITE | PROT_READ,
+-                    MAP_FIXED | MAP_SHARED, fd, 0);
++         map = virgl_map_resource_fd(export_fd_type, addr, res->map_size, MAP_FIXED | MAP_SHARED, fd);
+          break;
+       case VIRGL_RESOURCE_OPAQUE_HANDLE:
+          map = ctx->resource_map(ctx, res, addr, PROT_WRITE | PROT_READ,

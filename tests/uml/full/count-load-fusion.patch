@@ -1,0 +1,24 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -569,0 +570,7 @@
++/* Diagnostic build only. Each carrier publishes its private slice totals
++ * at an interpreter exit, outside the instruction dispatch loop. */
++static u64 load_fusion_counts[3];
++__attribute__((visibility("default"))) u64 harmosail_bench_load_fusion(unsigned index)
++{
++    return __atomic_load_n(&load_fusion_counts[index], __ATOMIC_RELAXED);
++}
+@@ -570,0 +578 @@
++    unsigned probes = 0, eligible = 0, fused = 0;
+@@ -1322,0 +1331 @@
++        ++probes; \
+@@ -1323,0 +1333 @@
++            ++eligible; \
+@@ -1328,0 +1339 @@
++                ++fused; \
+@@ -1654,0 +1666,5 @@
++    if (probes) {
++        __atomic_fetch_add(&load_fusion_counts[0], probes, __ATOMIC_RELAXED);
++        __atomic_fetch_add(&load_fusion_counts[1], eligible, __ATOMIC_RELAXED);
++        __atomic_fetch_add(&load_fusion_counts[2], fused, __ATOMIC_RELAXED);
++    }

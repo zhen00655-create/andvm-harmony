@@ -1,0 +1,177 @@
+--- a/arch/um/kernel/physmem.c
++++ b/arch/um/kernel/physmem.c
+@@ -28,7 +28,12 @@
+ 	(UML_VHOST_USER_SHMEM_SIZE / UML_VHOST_USER_SHMEM_ALIGNMENT)
+ #define UML_VHOST_USER_SHMEM_MAP_RW	1
+ 
++extern int harmosail_device_view_fits(int fd, unsigned long long off, unsigned long len);
++extern void *harmosail_map_device_view(int fd, unsigned long long off, unsigned long len);
++extern void harmosail_unmap_device_view(void *view, unsigned long len);
++
+ struct uml_vhost_user_shmem_mapping {
++	void *host_view;
+ 	void *owner;
+ 	unsigned long long fd_offset;
+ 	unsigned long long shm_offset;
+@@ -97,6 +102,6 @@
+ 			     unsigned long long flags)
+ {
+-	struct uml_stat stat;
++	void *view;
+ 	struct uml_vhost_user_shmem_mapping *mapping;
+ 	unsigned long irq_flags;
+ 	unsigned int first, count, i;
+@@ -110,8 +116,11 @@
+ 	if (fd_offset > U64_MAX - length || shm_offset > U64_MAX - length ||
+ 	    shm_offset + length > UML_VHOST_USER_SHMEM_SIZE)
+ 		return -ERANGE;
+-	if (os_stat_fd(fd, &stat) || fd_offset + length > stat.ust_size)
++	if (!harmosail_device_view_fits(fd, fd_offset, length))
+ 		return -EINVAL;
++	view = harmosail_map_device_view(fd, fd_offset, length);
++	if (!view)
++		return -ENOMEM;
+ 	first = shm_offset / UML_VHOST_USER_SHMEM_ALIGNMENT;
+ 	count = length / UML_VHOST_USER_SHMEM_ALIGNMENT;
+ 
+@@ -132,6 +141,7 @@
+ 	}
+ 	mapping = &uml_vhost_user_shmem_mappings[first];
+ 	*mapping = (struct uml_vhost_user_shmem_mapping) {
++		.host_view = view,
+ 		.owner = owner,
+ 		.fd_offset = fd_offset,
+ 		.shm_offset = shm_offset,
+@@ -144,6 +154,8 @@
+ 
+ out_unlock:
+ 	raw_spin_unlock_irqrestore(&uml_vhost_user_shmem_lock, irq_flags);
++	if (ret)
++		harmosail_unmap_device_view(view, length);
+ 	return ret;
+ }
+ 
+@@ -155,6 +167,7 @@
+ 	unsigned long flags;
+ 	unsigned int first, count, i;
+ 	int fd = -1;
++	void *view = NULL;
+ 
+ 	if (!owner || !length ||
+ 	    ((shm_offset | length) & (UML_VHOST_USER_SHMEM_ALIGNMENT - 1)) ||
+@@ -172,6 +185,7 @@
+ 	    mapping->shm_offset != shm_offset || mapping->length != length)
+ 		goto out_unlock;
+ 	fd = mapping->fd;
++	view = mapping->host_view;
+ 	for (i = first; i < first + count; i++)
+ 		uml_vhost_user_shmem_pages[i] = 0;
+ 	*mapping = (struct uml_vhost_user_shmem_mapping) {};
+@@ -180,13 +194,14 @@
+ 	raw_spin_unlock_irqrestore(&uml_vhost_user_shmem_lock, flags);
+ 	if (fd < 0)
+ 		return -ENOENT;
++	harmosail_unmap_device_view(view, length);
+ 	os_close_file(fd);
+ 	return 0;
+ }
+ 
+ static void uml_vhost_user_shmem_revoke(void *owner, bool release)
+ {
+-	int fds[64];
++	struct uml_vhost_user_shmem_mapping retired[12];
+ 	unsigned long flags;
+ 	unsigned int first, i, count;
+ 
+@@ -207,22 +222,24 @@
+ 
+ 	/* Keep the stack bounded and close host descriptors outside the raw lock. */
+ 	for (first = 0; first < UML_VHOST_USER_SHMEM_MAX_MAPS;
+-	     first += ARRAY_SIZE(fds)) {
++	     first += ARRAY_SIZE(retired)) {
+ 		count = 0;
+ 		raw_spin_lock_irqsave(&uml_vhost_user_shmem_lock, flags);
+-		for (i = first; i < first + ARRAY_SIZE(fds) &&
++		for (i = first; i < first + ARRAY_SIZE(retired) &&
+ 		     i < UML_VHOST_USER_SHMEM_MAX_MAPS; i++) {
+ 			struct uml_vhost_user_shmem_mapping *mapping =
+ 				&uml_vhost_user_shmem_mappings[i];
+ 
+ 			if (!mapping->mapped || mapping->owner != owner)
+ 				continue;
+-			fds[count++] = mapping->fd;
++			retired[count++] = *mapping;
+ 			*mapping = (struct uml_vhost_user_shmem_mapping) {};
+ 		}
+ 		raw_spin_unlock_irqrestore(&uml_vhost_user_shmem_lock, flags);
+-		for (i = 0; i < count; i++)
+-			os_close_file(fds[i]);
++		for (i = 0; i < count; i++) {
++			harmosail_unmap_device_view(retired[i].host_view, retired[i].length);
++			os_close_file(retired[i].fd);
++		}
+ 	}
+ 	raw_spin_lock_irqsave(&uml_vhost_user_shmem_lock, flags);
+ 	uml_vhost_user_shmem_revoking = false;
+@@ -239,8 +256,8 @@
+ 	uml_vhost_user_shmem_revoke(owner, true);
+ }
+ 
+-static int uml_vhost_user_shmem_phys_mapping(
+-	unsigned long phys, unsigned long long *offset_out)
++static int uml_vhost_user_shmem_lookup(
++	unsigned long phys, unsigned long long *offset_out, void **view)
+ {
+ 	struct uml_vhost_user_shmem_mapping *mapping;
+ 	unsigned long long offset;
+@@ -259,12 +276,25 @@
+ 		goto out_unlock;
+ 	mapping = &uml_vhost_user_shmem_mappings[index - 1];
+ 	fd = mapping->fd;
+-	*offset_out = mapping->fd_offset + offset - mapping->shm_offset;
++	if (offset_out)
++		*offset_out = mapping->fd_offset + offset - mapping->shm_offset;
++	if (view)
++		*view = (char *)mapping->host_view + offset - mapping->shm_offset;
+ 
+ out_unlock:
+ 	raw_spin_unlock_irqrestore(&uml_vhost_user_shmem_lock, flags);
+ 	return fd;
+ }
++
++/* The current EL0 dispatch consumes this view until it returns to Linux.
++ * Retirement waits for sibling readers after dropping the mapping lock. */
++void *harmosail_device_page(unsigned long phys)
++{
++	void *view = NULL;
++	uml_vhost_user_shmem_lookup(phys, NULL, &view);
++	return view;
++}
++
+ #endif
+ 
+ /* Changed during early boot */
+@@ -606,7 +636,7 @@
+ 		}
+ #ifdef UML_HOST_DARWIN
+ 		if (fd < 0)
+-			fd = uml_vhost_user_shmem_phys_mapping(phys, offset_out);
++			fd = uml_vhost_user_shmem_lookup(phys, offset_out, NULL);
+ #endif
+ 	}
+ 
+--- a/arch/um/include/shared/mem.h
++++ b/arch/um/include/shared/mem.h
+@@ -10,10 +10,11 @@
+ 
+ #ifdef UML_HOST_DARWIN
+ #define UML_VHOST_USER_SHMEM_ALIGNMENT	(16ULL * 1024ULL)
+-#define UML_VHOST_USER_SHMEM_SIZE	(1024ULL * 1024ULL * 1024ULL)
++#define UML_VHOST_USER_SHMEM_SIZE	(128ULL * 1024ULL * 1024ULL)
+ #define UML_VHOST_USER_SHMEM_RESERVATION_SIZE \
+ 	(UML_VHOST_USER_SHMEM_SIZE + 2 * UML_VHOST_USER_SHMEM_ALIGNMENT)
+ 
++void *harmosail_device_page(unsigned long phys);
+ void uml_vhost_user_shmem_reserve(void);
+ int uml_vhost_user_shmem_claim(void *owner, unsigned long long size,
+ 			       unsigned long long *phys_out,

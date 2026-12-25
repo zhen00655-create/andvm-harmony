@@ -1,0 +1,66 @@
+--- a/core/decode.c
++++ b/core/decode.c
+@@ -1097,7 +1097,7 @@
+     }
+ }
+
+-static void ldst_exclusive(CPU *c, u32 insn) {
++void ldst_exclusive(CPU *c, u32 insn) {
+     unsigned size = BITS(31, 30);
+     bool o2 = BIT(23), L = BIT(22), o1 = BIT(21);
+     unsigned Rs = BITS(20, 16), Rt2 = BITS(14, 10), Rn = BITS(9, 5), Rt = BITS(4, 0);
+--- a/predecode.h
++++ b/predecode.h
+@@ -139,7 +139,7 @@
+
+     PD_SHA256H, PD_SHA256H2, PD_SHA256SU0, PD_SHA256SU1,
+     PD_SHA512H, PD_SHA512H2, PD_SHA512SU0, PD_SHA512SU1,
+-    PD_CRC32,
++    PD_CRC32, PD_SINGLE_EXCLUSIVE,
+     PD_NOPS_
+ };
+
+--- a/predecode.c
++++ b/predecode.c
+@@ -13,6 +13,7 @@
+ #include "native_sha.h"
+ #include "native_crc.h"
+
++extern void ldst_exclusive(CPU *, u32);
+ extern bool harmosail_read_pair(CPU *, u64, bool, u64 *, u64 *);
+ extern bool harmosail_write_pair(CPU *, u64, bool, u64, u64);
+ extern bool harmosail_fetch_slow(CPU *cpu, FetchCache *cache, u64 pc, u32 *word);
+@@ -334,7 +335,11 @@
+             return;
+         }
+     }
+-    /* exclusives, LSE atomics, vector structure loads: GENERIC */
++    /* Keep the original accessor, exclusive monitor, fault PC and retry.
++     * Cache only the route to it for allocated scalar LDXR/LDAXR/STXR/STLXR. */
++    if ((insn & 0x3fff7c00U) == 0x085f7c00U ||
++        (insn & 0x3fe07c00U) == 0x08007c00U)
++        e->op = PD_SINGLE_EXCLUSIVE;
+ }
+
+ /* ---- DP register (top groups 0x5/0xd) ---- */
+@@ -574,6 +579,7 @@
+ #pragma GCC diagnostic ignored "-Woverride-init"
+     static const void *pd_tab[256] = {
+         [0 ... 255] = &&L_GENERIC,
++        [PD_SINGLE_EXCLUSIVE] = &&L_SINGLE_EXCLUSIVE,
+         [PD_SHA256H ... PD_SHA256SU1] = &&L_SHA256,
+         [PD_SHA512H ... PD_SHA512SU1] = &&L_SHA512,
+         [PD_NOP] = &&L_NOP,
+@@ -857,6 +863,12 @@
+     e = &entries[(current >> 2) & PD_MASK];
+     ENTER_DECODED();
+
++L_SINGLE_EXCLUSIVE:
++    c->pc = pc;
++    c->cur_insn_pc = current;
++    ldst_exclusive(c, insn);
++    pc = c->pc;
++    NEXT_TARGET;
+ L_GENERIC:
+     c->pc = pc;
+     c->cur_insn_pc = current;

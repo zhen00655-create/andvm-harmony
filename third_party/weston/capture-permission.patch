@@ -1,0 +1,50 @@
+--- a/desktop-shell/shell.h
++++ b/desktop-shell/shell.h
+@@ -87,6 +87,7 @@
+ 	struct wl_listener transform_listener;
+ 	struct wl_listener resized_listener;
+ 	struct wl_listener destroy_listener;
++	struct wl_listener capture_authorization;
+ 	struct wl_listener show_input_panel_listener;
+ 	struct wl_listener hide_input_panel_listener;
+ 	struct wl_listener update_input_panel_listener;
+--- a/desktop-shell/shell.c
++++ b/desktop-shell/shell.c
+@@ -4833,6 +4833,7 @@
+ 		wl_client_destroy(shell->child.client);
+ 	}
+ 
++	wl_list_remove(&shell->capture_authorization.link);
+ 	wl_list_remove(&shell->destroy_listener.link);
+ 	wl_list_remove(&shell->idle_listener.link);
+ 	wl_list_remove(&shell->wake_listener.link);
+@@ -4992,6 +4993,20 @@
+ 	create_shell_seat(shell, seat);
+ }
+ 
++/* Host-controlled, read-only proc flag; no general debug protocol is enabled. */
++static void
++harmosail_capture_authorize(struct wl_listener *listener,
++                           struct weston_output_capture_attempt *attempt)
++{
++    FILE *permission = fopen("/proc/harmosail_capture_allowed", "re");
++    int enabled = permission ? fgetc(permission) : '0';
++    if (permission) fclose(permission);
++    uid_t uid = (uid_t)-1;
++    wl_client_get_credentials(attempt->who->client, NULL, &uid, NULL);
++    if (enabled == '1' && uid == getuid()) attempt->authorized = true;
++    else attempt->denied = true;
++}
++
+ WL_EXPORT int
+ wet_shell_init(struct weston_compositor *ec,
+ 	       int *argc, char *argv[])
+@@ -5013,6 +5028,8 @@
+ 		return 0;
+ 	}
+ 
++	weston_compositor_add_screenshot_authority(ec, &shell->capture_authorization,
++	                                          harmosail_capture_authorize);
+ 	shell->idle_listener.notify = idle_handler;
+ 	wl_signal_add(&ec->idle_signal, &shell->idle_listener);
+ 	shell->wake_listener.notify = wake_handler;

@@ -1,0 +1,6 @@
+diff --git a/arch/um/kernel/mem.c b/arch/um/kernel/mem.c
+--- a/arch/um/kernel/mem.c
++++ b/arch/um/kernel/mem.c
+@@ -1 +1 @@
+-	max_zone_pfn[ZONE_NORMAL] = end_iomem >> PAGE_SHIFT;
++	max_zone_pfn[ZONE_NORMAL] = __pa(end_iomem) >> PAGE_SHIFT;

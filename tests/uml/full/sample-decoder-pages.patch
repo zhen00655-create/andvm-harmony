@@ -1,0 +1,32 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -811,0 +812,3 @@
++    /* Sample interpreter handler entries from a synthetic cloud guest. */
++    extern void harmosail_sample_decoder_word(CPU *, u64, const u8 *);
++    static _Thread_local unsigned next_sample = 262144, sample_state = 0x913a2b;
+@@ -812,0 +816,5 @@
++        if (UNLIKELY(--next_sample == 0)) { \
++            sample_state = sample_state * 1664525U + 1013904223U; \
++            next_sample = 262144U + (sample_state >> 14); \
++            harmosail_sample_decoder_word(c, current, code.host); \
++        } \
+--- a/execute.c
++++ b/execute.c
+@@ -51,0 +52,2 @@
++    unsigned long diagnostic_generation;
++    unsigned diagnostic_budget;
+@@ -324,0 +327,9 @@
++extern void harmosail_bench_decoder_page(const unsigned char *, u64, u64, unsigned, int);
++void harmosail_sample_decoder_word(CPU *cpu, u64 pc, const u8 *bytes)
++{
++    struct el0_dispatch *d = dispatch(cpu);
++    u64 stamp = harmosail_code_stamp ? harmosail_code_stamp(d->diagnostic_generation, pc & ~4095ULL, bytes) : 0;
++    int guard = cpu->excl_valid || (cpu->sp_el[0] & 15) || (cpu->fpcr & 0x9f07U);
++    harmosail_bench_decoder_page(bytes, pc, stamp, d->diagnostic_budget, guard);
++}
++
+@@ -338 +349 @@
+-	struct el0_dispatch d = { .regs = regs, .cache = &carrier_pages };
++	struct el0_dispatch d = { .regs = regs, .cache = &carrier_pages, .diagnostic_generation = generation };
+@@ -396,0 +408 @@
++	d.diagnostic_budget = budget;

@@ -1,0 +1,24 @@
+--- a/predecode.c
++++ b/predecode.c
+@@ -751 +751 @@
+-        [PD_LDP64] = &&L_LDP64,
++        [PD_LDP64] = &&L_LDP64_OFFSET,
+@@ -757 +757 @@
+-        [PD_STP64] = &&L_STP64,
++        [PD_STP64] = &&L_STP64_OFFSET,
+@@ -1522,0 +1523,15 @@
++// Signed-offset X-register pairs are common in frame and object accesses.
++// The checked pair helpers retain precise ordering on a split data page.
++L_LDP64_OFFSET:
++    {
++        u64 a, b;
++        if (harmosail_read_pair(c, reg_xsp(c, e->rn) + e->imm, true, &a, &b)) {
++            set_x(c, e->rd, a);
++            set_x(c, e->rm, b);
++        }
++        NEXT;
++    }
++L_STP64_OFFSET:
++    harmosail_write_pair(c, reg_xsp(c, e->rn) + e->imm, true, reg_x(c, e->rd), reg_x(c, e->rm));
++    NEXT;
++

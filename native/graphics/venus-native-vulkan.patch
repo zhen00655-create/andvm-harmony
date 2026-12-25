@@ -1,0 +1,104 @@
+--- a/src/venus/vkr_renderer.c
++++ b/src/venus/vkr_renderer.c
+@@ -11,7 +11,9 @@
+ 
+ #include "vkr_context.h"
+ 
++#ifdef __APPLE__
+ #include <kosmickrisp/kk_device_memory_pool.h>
++#endif
+ 
+ struct vkr_renderer_state {
+    const struct vkr_renderer_callbacks *cbs;
+@@ -47,6 +49,7 @@
+    return vkr_state.host_visible_aperture_size;
+ }
+ 
++#ifdef __APPLE__
+ static VkBool32 VKAPI_PTR
+ vkr_device_memory_pool_reserve(UNUSED void *data, VkDeviceSize size)
+ {
+@@ -64,6 +67,8 @@
+ {
+    return vkr_renderer_get_device_memory_headroom();
+ }
++
++#endif
+ 
+ /* Set before vkr_renderer_init, like the aperture: the share of memory the
+  * host grants the guest's GPU is a property of the host.
+@@ -78,10 +83,13 @@
+ vkr_renderer_set_device_memory_pool(
+    const struct vkr_renderer_device_memory_pool *pool)
+ {
++#ifdef __APPLE__
+    kk_set_device_memory_pool(NULL);
++#endif
+ 
+    if (pool && pool->limit && pool->usage && pool->reserve && pool->release) {
+       vkr_state.device_memory_pool = *pool;
++#ifdef __APPLE__
+       const VkDeviceMemoryPoolCreateInfoKK driver_pool = {
+          .sType = VK_STRUCTURE_TYPE_DEVICE_MEMORY_POOL_CREATE_INFO_KK,
+          .pfnReserve = vkr_device_memory_pool_reserve,
+@@ -89,6 +97,7 @@
+          .pfnHeadroom = vkr_device_memory_pool_headroom,
+       };
+       kk_set_device_memory_pool(&driver_pool);
++#endif
+    } else {
+       memset(&vkr_state.device_memory_pool, 0,
+              sizeof(vkr_state.device_memory_pool));
+@@ -156,31 +165,52 @@
+ uint64_t
+ vkr_renderer_get_imported_host_memory(void)
+ {
++#ifdef __APPLE__
+    return kk_imported_host_memory_bytes();
++#else
++   return 0;
++#endif
+ }
+ 
+ uint64_t
+ vkr_renderer_get_resident_heap_memory(void)
+ {
++#ifdef __APPLE__
+    return kk_resident_heap_bytes();
++#else
++   return 0;
++#endif
+ }
+ 
+ uint64_t
+ vkr_renderer_release_cached_memory(void)
+ {
++#ifdef __APPLE__
+    return kk_release_idle_cached_memory(VKR_CACHED_MEMORY_IDLE_NS);
++#else
++   return 0;
++#endif
+ }
+ 
+ uint64_t
+ vkr_renderer_get_freed_memory(void)
+ {
++#ifdef __APPLE__
+    return kk_freed_memory_bytes();
++#else
++   return 0;
++#endif
+ }
+ 
+ bool
+ vkr_renderer_wait_for_pool_headroom(uint32_t timeout_ms)
+ {
++#ifdef __APPLE__
+    return kk_wait_for_pool_headroom(timeout_ms);
++#else
++   (void)timeout_ms;
++   return false;
++#endif
+ }
+ 
+ bool

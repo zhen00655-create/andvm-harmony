@@ -1,0 +1,26 @@
+--- a/execute.c
++++ b/execute.c
+@@ -177 +177,8 @@
+-bool harmosail_read_pair(CPU *cpu, u64 va, bool wide, u64 *a, u64 *b)
++/* Keep the common one-page lookup in the decoded instruction handler.
++ * Page misses and split pairs keep the ordered, faultable scalar path. */
++static __attribute__((noinline)) bool read_pair_slow(CPU *cpu, u64 va, unsigned size, u64 *a, u64 *b)
++{
++	return mem_read(cpu, va, size, a) && mem_read(cpu, va + size, size, b);
++}
++
++__attribute__((always_inline)) bool harmosail_read_pair(CPU *cpu, u64 va, bool wide, u64 *a, u64 *b)
+@@ -181 +188 @@
+-	if (!p) return mem_read(cpu, va, size, a) && mem_read(cpu, va + size, size, b);
++	if (!p) return read_pair_slow(cpu, va, size, a, b);
+@@ -194 +201,6 @@
+-bool harmosail_write_pair(CPU *cpu, u64 va, bool wide, u64 a, u64 b)
++static __attribute__((noinline)) bool write_pair_slow(CPU *cpu, u64 va, unsigned size, u64 a, u64 b)
++{
++	return mem_write(cpu, va, size, a) && mem_write(cpu, va + size, size, b);
++}
++
++__attribute__((always_inline)) bool harmosail_write_pair(CPU *cpu, u64 va, bool wide, u64 a, u64 b)
+@@ -198 +210 @@
+-	if (!p) return mem_write(cpu, va, size, a) && mem_write(cpu, va + size, size, b);
++	if (!p) return write_pair_slow(cpu, va, size, a, b);
