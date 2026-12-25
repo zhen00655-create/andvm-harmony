@@ -125,11 +125,19 @@ export struct StarterSelector {
   @Prop bootDisk: string = '';
   @Prop beforeBoot: boolean = false;
   @Prop filesDir: string;
+  @Prop @Watch('onImportTrigger') importTrigger: number = 0;
+  @Prop homeStyle: boolean = false;
   @StorageLink('umlBootDisk') nextDisk: string = '';
   @State choices: string[] = [];
   @State message: string = '';
   @State importing: boolean = false;
   @State otaImporting: boolean = false;
+
+  onImportTrigger(): void {
+    if (this.importTrigger > 0 && !this.importing) {
+      this.importRom();
+    }
+  }
 
   aboutToAppear(): void {
     try {
@@ -253,7 +261,7 @@ export struct StarterSelector {
       this.choices = [...this.choices, name];
       this.nextDisk = name;
       this.message = guest.hasAndroidLinux() ?
-        ('ROM 已导入：' + label(name) + '，重启 AndVM 鸿蒙版后启动') :
+        ('ROM 已导入：' + label(name) + '，可在虚拟机卡片中点击启动') :
         ('ROM 已导入：' + label(name) + '；但 libharmosail_android.so 尚未注入，当前无法开机');
     } catch (error) {
       const message = (error as BusinessError).code === 13900025 ?
@@ -271,7 +279,7 @@ export struct StarterSelector {
 
   private menu(): MenuElement[] {
     const items: MenuElement[] = [
-      { value: '导入 ROM 包（OTA ZIP / payload.bin / GSI 镜像）', action: () => { this.importRom(); } }
+      { value: '＋ 导入 ROM（OTA ZIP / payload.bin / 镜像）', action: () => { this.importRom(); } }
     ];
     if (this.nextDisk) {
       items.push({ value: '清除下次启动盘', action: () => { this.nextDisk = ''; this.message = ''; } });
@@ -284,29 +292,66 @@ export struct StarterSelector {
 
   private restart(): void {
     try {
-      const context = this.getUIContext().getHostContext()!;
-      context.getApplicationContext().restartApp({ bundleName: context.applicationInfo.name,
-        abilityName: 'EntryAbility' });
+      this.getUIContext().getRouter().pushUrl({ url: 'pages/UmlBoot' });
     } catch (error) {
-      this.message = '重启失败，' + (error as Error).message;
+      this.message = '打开虚拟机页面失败，' + (error as Error).message;
     }
   }
 
   build() {
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-      Button('ROM 包 · ' + label(this.nextDisk)).id('uml-starter').fontSize(14).height(42).borderRadius(9).backgroundColor(this.palette.raised).fontColor(this.palette.foreground)
-        .enabled(!this.importing).bindMenu(this.menu())
-      if (this.otaImporting) {
-        Button('取消导入').id('uml-cancel-rom-import').fontSize(14).height(42).borderRadius(9).backgroundColor(this.palette.raised).fontColor(this.palette.foreground)
-          .onClick(() => { guest.importRomCancel(); })
-      }
-      if (this.beforeBoot || this.nextDisk !== this.bootDisk) {
-        Button(this.beforeBoot ? '启动所选系统' : '重启并切换').id('uml-restart-system').fontSize(14).height(42).borderRadius(9).backgroundColor(this.palette.accent).fontColor(this.palette.onAccent)
-          .enabled(!this.importing).onClick(() => this.restart())
-      }
-      if (this.message) {
-        Text(this.message).fontSize(13).fontColor(this.palette.secondary).width('100%')
-      }
-    }.width('100%')
+    if (this.homeStyle) {
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          Button() {
+            Row({ space: 8 }) {
+              Image($r('app.media.ic_plus')).width(20).height(20).fillColor(this.palette.onAccent)
+              Text('导入 ROM').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.palette.onAccent)
+              if (this.nextDisk) {
+                Text('· ' + label(this.nextDisk)).fontSize(12).fontColor(this.palette.onAccent)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 130 })
+              }
+            }
+          }
+          .id('andvm-import-rom').layoutWeight(1).height(52).borderRadius(16).padding(0)
+          .backgroundColor(this.palette.accent).enabled(!this.importing)
+          .onClick(() => { this.importRom(); })
+
+          Button() {
+            Image($r('app.media.ic_chevron')).width(20).height(20).fillColor(this.palette.foreground)
+          }
+          .id('andvm-disk-menu').width(52).height(52).borderRadius(16).padding(0)
+          .backgroundColor(this.palette.raised)
+          .border({ width: 1, color: this.palette.border })
+          .enabled(!this.importing).bindMenu(this.menu())
+        }.width('100%')
+
+        if (this.otaImporting) {
+          Button('取消导入').id('andvm-cancel-rom-import').width('100%').height(40).borderRadius(12)
+            .backgroundColor(this.palette.raised).fontColor(this.palette.foreground)
+            .onClick(() => { guest.importRomCancel(); })
+        }
+        Text('支持 OTA 卡刷包（ZIP / payload.bin）与 GSI / EROFS 镜像，右侧按钮可切换默认启动盘')
+          .fontSize(11).fontColor(this.palette.muted).width('100%').textAlign(TextAlign.Center)
+        if (this.message) {
+          Text(this.message).fontSize(12).fontColor(this.palette.secondary).width('100%')
+        }
+      }.width('100%')
+    } else {
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+        Button('ROM 包 · ' + label(this.nextDisk)).id('uml-starter').fontSize(14).height(42).borderRadius(9).backgroundColor(this.palette.raised).fontColor(this.palette.foreground)
+          .enabled(!this.importing).bindMenu(this.menu())
+        if (this.otaImporting) {
+          Button('取消导入').id('uml-cancel-rom-import').fontSize(14).height(42).borderRadius(9).backgroundColor(this.palette.raised).fontColor(this.palette.foreground)
+            .onClick(() => { guest.importRomCancel(); })
+        }
+        if (this.beforeBoot || this.nextDisk !== this.bootDisk) {
+          Button('启动所选系统').id('uml-restart-system').fontSize(14).height(42).borderRadius(9).backgroundColor(this.palette.accent).fontColor(this.palette.onAccent)
+            .enabled(!this.importing).onClick(() => this.restart())
+        }
+        if (this.message) {
+          Text(this.message).fontSize(13).fontColor(this.palette.secondary).width('100%')
+        }
+      }.width('100%')
+    }
   }
 }
