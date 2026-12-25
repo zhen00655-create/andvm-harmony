@@ -5,13 +5,15 @@
 // Accepts:
 //   * an A/B full OTA ZIP containing payload.bin (ZIP64 supported, stored),
 //   * a bare payload.bin (Android update_engine v1/v2, full operations),
-//   * a ZIP holding the five partition images system/system_ext/product/
-//     vendor/odm (.img, raw or Android sparse), optionally deflated.
+//   * a ZIP holding the five core partition images system/system_ext/product/
+//     vendor/odm (.img, raw or Android sparse), optionally deflated; extra
+//     ColorOS/OnePlus my_* and *_dlkm partition images are included if present.
 //
-// It writes a raw GPT Android system disk (512-byte sectors) whose partition
-// names match the fixed fstab.uml used by the stock Android 17 ramdisk:
-// system, system_ext, product, vendor, odm.  The writable misc/metadata/
-// userdata disk is created separately by the native carrier.
+// It writes a raw GPT Android system disk (512-byte sectors) whose core
+// partition names match the fixed fstab.uml used by the stock Android 17
+// ramdisk: system, system_ext, product, vendor, odm.  Optional my_* partitions
+// are exposed by GPT name for the guest vendor mount scripts.  The writable
+// misc/metadata/userdata disk is created separately by the native carrier.
 
 #include "ota_import.h"
 
@@ -976,16 +978,35 @@ void writeGpt(int fd, uint64_t diskBytes, const std::vector<PartLayout>& parts) 
 struct NeededPartition {
     const char* name;
     const char* uniqueGuid;
+    bool required;
 };
 
+// Core AOSP/Lineage system partitions are mandatory; ColorOS/OnePlus full OTA
+// packages also ship my_* product customisation and vendor_dlkm partitions.
+// Those optional partitions are included whenever the payload provides them,
+// so the generated GPT exposes /dev/block/by-name/<name> for the guest fstab.
 const NeededPartition kNeeded[] = {
-    {"system", "478179da-858a-572c-8130-e31643d17cd4"},
-    {"system_ext", "b93c230a-1394-583f-8020-5bf49ba043cf"},
-    {"product", "416cfbab-b208-5698-9d2b-b0535744aec3"},
-    {"vendor", "70990669-bfb4-5ee7-b8b0-eb9a46e27953"},
-    {"odm", "03ae4fa4-e900-55e8-9e6c-0f333b805171"},
+    {"system", "478179da-858a-572c-8130-e31643d17cd4", true},
+    {"system_ext", "b93c230a-1394-583f-8020-5bf49ba043cf", true},
+    {"product", "416cfbab-b208-5698-9d2b-b0535744aec3", true},
+    {"vendor", "70990669-bfb4-5ee7-b8b0-eb9a46e27953", true},
+    {"odm", "03ae4fa4-e900-55e8-9e6c-0f333b805171", true},
+    {"my_product", "b8decd4e-bd46-5b4a-a80c-2177e40155a5", false},
+    {"my_stock", "1b98e1de-3150-51da-9ae2-2a799023a6a1", false},
+    {"my_bigball", "cdb06d78-e0c2-52f9-ba0e-3b8da7c3295b", false},
+    {"my_heytap", "61d146bc-b4fb-51d8-bf2d-6a2da844eb8e", false},
+    {"my_preload", "3d0352f3-b224-5a2d-b0a0-41500caa0e6e", false},
+    {"my_region", "f915126a-6020-56e1-8531-6036fa06e8d5", false},
+    {"my_engineering", "6de76581-759a-5b77-a30d-30ad1bd057e4", false},
+    {"my_company", "4424343e-9697-523b-aa5a-240e4668ed1f", false},
+    {"my_carrier", "955ca3f9-1b94-53a8-b134-37b0e34ebfef", false},
+    {"my_manifest", "ce74865b-8809-5e71-841c-4a08a3c2684e", false},
+    {"vendor_dlkm", "8e299fbd-c069-5b42-b5e2-ce0c080dd262", false},
+    {"odm_dlkm", "ba4631f1-3f76-5262-91a8-33cda9de82be", false},
+    {"system_dlkm", "a50da805-451c-592e-96c7-4c5dd2667717", false},
 };
 constexpr size_t kNeededCount = sizeof(kNeeded) / sizeof(kNeeded[0]);
+constexpr size_t kRequiredCount = 5;
 
 std::string partitionList() {
     std::string s;
@@ -1041,7 +1062,7 @@ void importPayload(PayloadSource payload, int outFd) {
         }
     }
     std::string missing;
-    for (size_t i = 0; i < kNeededCount; ++i) {
+    for (size_t i = 0; i < kRequiredCount; ++i) {
         if (!found[i]) {
             if (!missing.empty()) missing += "、";
             missing += kNeeded[i].name;
@@ -1051,11 +1072,17 @@ void importPayload(PayloadSource payload, int outFd) {
         fail("payload 缺少分区：" + missing +
              "；AndVM 需要包含 " + partitionList() + " 的完整系统包（单一 GSI system.img 不能直接开机）");
     }
+    std::vector<size_t> active;
+    active.reserve(kNeededCount);
+    for (size_t i = 0; i < kNeededCount; ++i) {
+        if (found[i]) active.push_back(i);
+    }
 
     std::vector<PartLayout> layout;
-    layout.reserve(kNeededCount);
+    layout.reserve(active.size());
     uint64_t totalWork = 0;
-    for (size_t i = 0; i < kNeededCount; ++i) {
+    for (size_t idx = 0; idx < active.size(); ++idx) {
+        const size_t i = active[idx];
         const Partition& part = *found[i];
         PartLayout pl;
         pl.name = part.name;
@@ -1098,10 +1125,12 @@ void importPayload(PayloadSource payload, int outFd) {
     writeGpt(outFd, diskBytes, layout);
 
     const uint64_t dataStart = payload.base + dataBase;
-    for (size_t i = 0; i < kNeededCount; ++i) {
+    for (size_t idx = 0; idx < active.size(); ++idx) {
+        const size_t i = active[idx];
         const Partition& part = *found[i];
-        const PartLayout& pl = layout[i];
-        std::string stage = "解压 " + std::string(kNeeded[i].name) + " (" + std::to_string(i + 1) + "/5)";
+        const PartLayout& pl = layout[idx];
+        std::string stage = "解压 " + std::string(kNeeded[i].name) + " (" +
+            std::to_string(idx + 1) + "/" + std::to_string(active.size()) + ")";
         setStatus(stage, -1);
         for (const auto& op : part.ops) {
             checkCancel();
@@ -1314,7 +1343,7 @@ void importImageZip(int fd, const std::vector<ZipEntry>& entries, int outFd) {
         }
     }
     std::string missing;
-    for (size_t i = 0; i < kNeededCount; ++i) {
+    for (size_t i = 0; i < kRequiredCount; ++i) {
         if (!images[i]) {
             if (!missing.empty()) missing += "、";
             missing += std::string(kNeeded[i].name) + ".img";
@@ -1324,26 +1353,37 @@ void importImageZip(int fd, const std::vector<ZipEntry>& entries, int outFd) {
         fail("ZIP 中未找到 payload.bin，且缺少分区镜像：" + missing +
              "；AndVM 需要包含 " + partitionList() + " 五个分区的完整 ROM 包（不支持 Recovery update-binary 脚本包）");
     }
-    std::vector<PartLayout> layout;
-    std::vector<SparseInfo> info(kNeededCount);
-    uint64_t totalWork = 0;
+    std::vector<size_t> active;
+    active.reserve(kNeededCount);
     for (size_t i = 0; i < kNeededCount; ++i) {
-        info[i] = entrySparseInfo(fd, *images[i]);
+        if (images[i]) active.push_back(i);
+    }
+    std::vector<PartLayout> layout;
+    std::vector<SparseInfo> info;
+    layout.reserve(active.size());
+    info.reserve(active.size());
+    uint64_t totalWork = 0;
+    for (size_t idx = 0; idx < active.size(); ++idx) {
+        const size_t i = active[idx];
+        SparseInfo si = entrySparseInfo(fd, *images[i]);
         PartLayout pl;
         pl.name = kNeeded[i].name;
         pl.uniqueGuid = kNeeded[i].uniqueGuid;
-        pl.dataBytes = info[i].expandedSize;
+        pl.dataBytes = si.expandedSize;
+        info.push_back(si);
         layout.push_back(pl);
-        totalWork += info[i].expandedSize;
+        totalWork += si.expandedSize;
     }
     progressSetTotal(totalWork);
     uint64_t diskBytes = planDisk(layout);
     resizeFile(outFd, diskBytes);
     writeGpt(outFd, diskBytes, layout);
-    for (size_t i = 0; i < kNeededCount; ++i) {
-        std::string stage = "写入 " + std::string(kNeeded[i].name) + " (" + std::to_string(i + 1) + "/5)";
+    for (size_t idx = 0; idx < active.size(); ++idx) {
+        const size_t i = active[idx];
+        std::string stage = "写入 " + std::string(kNeeded[i].name) + " (" +
+            std::to_string(idx + 1) + "/" + std::to_string(active.size()) + ")";
         setStatus(stage, -1);
-        expandEntryToDisk(fd, outFd, *images[i], info[i], layout[i].start, layout[i].size, stage);
+        expandEntryToDisk(fd, outFd, *images[i], info[idx], layout[idx].start, layout[idx].size, stage);
     }
     setStatus("写入 GPT 校验", 94);
     syncFd(outFd);
