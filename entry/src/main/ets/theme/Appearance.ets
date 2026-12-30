@@ -2,6 +2,7 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 
 export function initializeAppearance(context: common.UIAbilityContext): void {
   const saved = preferences.getPreferencesSync(context, { name: 'harmosail-appearance' });
@@ -87,7 +88,9 @@ export function applyAppearance(context: common.UIAbilityContext): void {
   const saved = preferences.getPreferencesSync(context, { name: 'harmosail-appearance' });
   saved.putSync('mode', mode);
   saved.putSync('accent', AppStorage.get<string>('appearanceAccent') ?? 'blue');
-  saved.flushSync();
+  saved.flush().catch((error: Error) => {
+    hilog.warn(0x1001, 'HarmoSail', 'Failed to save appearance: %{public}s', error.message);
+  });
   context.getApplicationContext().setColorMode(mode === 'dark' ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK :
     (mode === 'light' ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET));
   refreshAppearance(context, context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
